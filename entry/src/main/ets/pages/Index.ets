@@ -1,6 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { ImageDiskCache } from '../data/cache/ImageDiskCache';
+import { OfflineArchiveCache } from '../data/cache/OfflineArchiveCache';
+import { DownloadManager } from '../data/download/DownloadManager';
+import { OfflineProgressRepository } from '../data/download/OfflineProgressRepository';
 import {
   CachedLibraryIndex,
   LibraryIndexCacheRepository
@@ -22,6 +25,7 @@ import {
 } from '../domain/model/LanraragiModels';
 import { ArchiveReaderPage } from '../features/reader/ArchiveReaderPage';
 import { ArchiveInfoPage } from '../features/archive/ArchiveInfoPage';
+import { CategoryManagePage } from '../features/category/CategoryManagePage';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { LogPage } from '../features/settings/LogPage';
 import { DownloadedArchivesPage } from '../features/download/DownloadedArchivesPage';
@@ -34,7 +38,8 @@ import { ArchiveCoverView } from '../features/library/ArchiveCoverView';
 import {
   ArchiveGridCard,
   ArchiveNewBadge,
-  ArchiveProgressText
+  ArchiveProgressText,
+  ArchiveSelectionCheckCircle
 } from '../features/library/ArchiveGridCard';
 import { RandomArchivesPage } from '../features/library/RandomArchivesPage';
 import { AppLog } from '../data/log/AppLog';
@@ -59,6 +64,10 @@ const PAGE_SIZE_PROBE: number = 1000;
  * on a slow one.
  */
 const INDICATOR_LEAST_VISIBLE_MS: number = 500;
+
+interface BatchDeleteDialogResult {
+  index: number;
+}
 
 class ArchiveDataSource implements IDataSource {
   private items: Array<ArchiveItem> = [];
@@ -103,13 +112,27 @@ class ArchiveDataSource implements IDataSource {
     if (more.length === 0) {
       return;
     }
+    const existingIds: Set<string> = new Set<string>();
+    for (let index: number = 0; index < this.items.length; index += 1) {
+      existingIds.add(this.items[index].id);
+    }
     const first: number = this.items.length;
+    let addedCount: number = 0;
     for (let index: number = 0; index < more.length; index += 1) {
-      this.items.push(more[index]);
+      const item: ArchiveItem = more[index];
+      if (!existingIds.has(item.id)) {
+        existingIds.add(item.id);
+        this.items.push(item);
+        addedCount += 1;
+      }
+    }
+    if (addedCount === 0) {
+      return;
     }
     this.listeners.forEach((listener: DataChangeListener) => {
-      // `onDataAdd` is the current name; `onDataAdded` was deprecated in API 8.
-      listener.onDataAdd(first);
+      for (let offset: number = 0; offset < addedCount; offset += 1) {
+        listener.onDataAdd(first + offset);
+      }
     });
   }
 
@@ -136,6 +159,10 @@ class ArchiveDataSource implements IDataSource {
     });
     return updated;
   }
+
+  visibleIds(): Array<string> {
+    return this.items.map((archive: ArchiveItem) => archive.id);
+  }
 }
 
 @Entry
@@ -156,6 +183,11 @@ struct Index {
   @State private libraryNotice: string = '';
   @State private searchText: string = '';
   @State private isSearchMode: boolean = false;
+  @State private isSelectionMode: boolean = false;
+  @State private selectedArchiveIds: Array<string> = [];
+  @State private isBatchDeleting: boolean = false;
+  @State private batchDeleteDone: number = 0;
+  @State private batchDeleteTotal: number = 0;
   @State private isCategoryPopupVisible: boolean = false;
   @State private isSortPopupVisible: boolean = false;
   @State private visibleArchiveCount: number = 0;
@@ -168,6 +200,9 @@ struct Index {
    */
   @StorageProp('lanarkPrivacyCover') private privacyCover: boolean = false;
   @State private categories: Array<CategoryItem> = [];
+  @State private bookmarkCategoryId: string = '';
+  @StorageProp('lanarkCategoriesChangedToken') @Watch('onGlobalCategoriesChanged')
+  private categoriesChangedToken: string = '';
   @State private selectedCategoryId: string = '';
   @State private selectedCategoryName: string = '全部';
   @State private sortModeIndex: number = 0;
@@ -262,6 +297,12 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.isSelectionMode) {
+      if (!this.isBatchDeleting) {
+        this.exitSelectionMode();
+      }
+      return true;
+    }
     if (this.isSearchMode) {
       this.exitSearchMode();
       return true;
@@ -351,6 +392,8 @@ struct Index {
       })
     } else if (name === 'DownloadedArchives') {
       DownloadedArchivesPage()
+    } else if (name === 'CategoryManage') {
+      CategoryManagePage()
     } else if (name === 'RandomArchives') {
       RandomArchivesPage()
     } else if (name === 'DownloadManager') {
@@ -462,12 +505,25 @@ struct Index {
                         archive: archive,
                         coverCrop: this.coverCrop,
                         serverUrl: this.serverUrl,
-                        apiKey: this.apiKey
+                        apiKey: this.apiKey,
+                        selectable: true
                       })
                     }
                     .onClick(() => {
-                      this.openArchiveReader(archive);
+                      if (this.isSelectionMode) {
+                        this.toggleArchiveSelection(archive.id);
+                      } else {
+                        this.openArchiveReader(archive);
+                      }
                     })
+                    .gesture(
+                      LongPressGesture({ repeat: false, duration: 400 })
+                        .onAction(() => {
+                          if (!this.isBatchDeleting) {
+                            this.enterSelectionModeWith(archive.id);
+                          }
+                        })
+                    )
                   }, (archive: ArchiveItem) => archiveRowKey(archive, 'grid'))
                 }
                 .columnsTemplate(this.gridColumnsTemplate())
@@ -475,7 +531,7 @@ struct Index {
                 .rowsGap(12)
                 .padding({
                   top: this.libraryHeaderTopInset(),
-                  bottom: this.isSearchMode ? 24 : 104
+                  bottom: this.isSelectionMode ? 104 : (this.isSearchMode ? 24 : 104)
                 })
                 .width('100%')
                 .layoutWeight(1)
@@ -508,13 +564,25 @@ struct Index {
                       this.archiveRow(archive)
                     }
                     .onClick(() => {
-                      this.openArchiveReader(archive);
+                      if (this.isSelectionMode) {
+                        this.toggleArchiveSelection(archive.id);
+                      } else {
+                        this.openArchiveReader(archive);
+                      }
                     })
+                    .gesture(
+                      LongPressGesture({ repeat: false, duration: 400 })
+                        .onAction(() => {
+                          if (!this.isBatchDeleting) {
+                            this.enterSelectionModeWith(archive.id);
+                          }
+                        })
+                    )
                   }, (archive: ArchiveItem) => archiveRowKey(archive))
                 }
                 .padding({
                   top: this.libraryHeaderTopInset(),
-                  bottom: this.isSearchMode ? 24 : 104
+                  bottom: this.isSelectionMode ? 104 : (this.isSearchMode ? 24 : 104)
                 })
                 .width('100%')
                 .layoutWeight(1)
@@ -547,11 +615,11 @@ struct Index {
         // floating header is visible.
         Row()
           .width('100%')
-          .height(this.isHeaderHidden && !this.isSearchMode ?
+          .height(this.isHeaderHidden && !this.isSearchMode && !this.isSelectionMode ?
             64 : this.libraryHeaderTopInset() + 22)
           .linearGradient({
             direction: GradientDirection.Bottom,
-            colors: this.isHeaderHidden && !this.isSearchMode ? [
+            colors: this.isHeaderHidden && !this.isSearchMode && !this.isSelectionMode ? [
               [$r('app.color.page_background'), 0.0],
               [$r('app.color.page_bg_fade_strong'), 0.35],
               [$r('app.color.page_bg_fade_mid'), 0.68],
@@ -569,7 +637,49 @@ struct Index {
         // Floating top bar that smoothly fades out on upward scroll and fades
         // back in as soon as the user scrolls down or reaches the top.
         Column({ space: 10 }) {
-          if (this.isSearchMode) {
+          if (this.isSelectionMode) {
+            Row({ space: 10 }) {
+              Button({ type: ButtonType.Circle }) {
+                Text('×')
+                  .fontSize(20)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.text_primary'))
+              }
+              .width(40)
+              .height(40)
+              .backgroundColor($r('app.color.surface'))
+              .border({ width: 0.5, color: $r('app.color.card_border') })
+              .shadow({ radius: 10, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+              .enabled(!this.isBatchDeleting)
+              .accessibilityText(localized('退出多选'))
+              .onClick(() => {
+                this.exitSelectionMode();
+              })
+
+              Text(localized(`已选 ${this.selectedArchiveIds.length} 项`,
+                `${this.selectedArchiveIds.length} selected`))
+                .fontSize(19)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.text_primary'))
+                .layoutWeight(1)
+
+              Button(this.isAllVisibleSelected() ?
+                localized('取消全选') : localized('全选'))
+                .height(36)
+                .padding({ left: 14, right: 14 })
+                .borderRadius(18)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.accent_text'))
+                .backgroundColor($r('app.color.accent_soft'))
+                .enabled(!this.isBatchDeleting && this.visibleArchiveCount > 0)
+                .onClick(() => {
+                  this.toggleSelectAllVisible();
+                })
+            }
+            .width('100%')
+            .padding({ top: 4 })
+          } else if (this.isSearchMode) {
             Row({ space: 10 }) {
               Button({ type: ButtonType.Circle }) {
                 Image($r('app.media.icon_chevron_left'))
@@ -812,6 +922,23 @@ struct Index {
 
                 Blank()
 
+                if (this.visibleArchiveCount > 0 && this.serverUrl.length > 0) {
+                  Row({ space: 4 }) {
+                    Text(localized('多选'))
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_secondary'))
+                  }
+                  .height(34)
+                  .padding({ left: 11, right: 11 })
+                  .borderRadius(17)
+                  .backgroundColor($r('app.color.surface_muted'))
+                  .accessibilityText(localized('多选'))
+                  .onClick(() => {
+                    this.enterSelectionMode();
+                  })
+                }
+
                 Row({ space: 4 }) {
                   Text(this.gridLayout ? localized('网格') : localized('列表'))
                     .fontSize(12)
@@ -856,10 +983,10 @@ struct Index {
         .width('100%')
         .constraintSize({ maxWidth: 1400 })
         .padding({ left: 16, right: 16, top: 6 })
-        .opacity(this.isHeaderHidden && !this.isSearchMode ? 0 : 1)
-        .translate({ y: this.isHeaderHidden && !this.isSearchMode ? -28 : 0 })
+        .opacity(this.isHeaderHidden && !this.isSearchMode && !this.isSelectionMode ? 0 : 1)
+        .translate({ y: this.isHeaderHidden && !this.isSearchMode && !this.isSelectionMode ? -28 : 0 })
         .animation({ duration: 240, curve: Curve.EaseOut })
-        .hitTestBehavior(this.isHeaderHidden && !this.isSearchMode ?
+        .hitTestBehavior(this.isHeaderHidden && !this.isSearchMode && !this.isSelectionMode ?
           HitTestMode.None : HitTestMode.Default)
       }
       .width('100%')
@@ -867,7 +994,22 @@ struct Index {
       .backgroundColor($r('app.color.page_background'))
 
       // Soft bottom-edge fade scrim behind the floating dock for symmetrical polish.
-      if (!this.isSearchMode) {
+      if (this.isSelectionMode) {
+        Row()
+          .width('100%')
+          .height(92)
+          .linearGradient({
+            direction: GradientDirection.Top,
+            colors: [
+              [$r('app.color.page_background'), 0.0],
+              [$r('app.color.page_bg_fade_strong'), 0.35],
+              [$r('app.color.page_bg_fade_zero'), 1.0]
+            ]
+          })
+          .hitTestBehavior(HitTestMode.None)
+
+        this.selectionActionDock()
+      } else if (!this.isSearchMode) {
         Row()
           .width('100%')
           .height(92)
@@ -891,11 +1033,12 @@ struct Index {
 
   private libraryHeaderTopInset(): number {
     const noticeExtra: number = this.libraryNotice.length > 0 ? 44 : 0;
-    return (this.isSearchMode ? 64 : 104) + noticeExtra;
+    return (this.isSelectionMode || this.isSearchMode ? 64 : 104) + noticeExtra;
   }
 
   private handleLibraryScroll(scrollOffset: number, scroller: Scroller): void {
-    if (this.isSearchMode || this.isCategoryPopupVisible || this.isSortPopupVisible) {
+    if (this.isSelectionMode || this.isSearchMode ||
+      this.isCategoryPopupVisible || this.isSortPopupVisible) {
       if (this.isHeaderHidden) {
         this.isHeaderHidden = false;
       }
@@ -922,6 +1065,68 @@ struct Index {
         this.isHeaderHidden = false;
       }
     }
+  }
+
+  @Builder
+  private selectionActionDock() {
+    Row({ space: 12 }) {
+      Row({ space: 8 }) {
+        if (this.isBatchDeleting) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color($r('app.color.error'))
+          Text(`${localized('正在删除')} ${this.batchDeleteDone}/${this.batchDeleteTotal}…`)
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+        } else {
+          Text(`${localized('已选')} ${this.selectedArchiveIds.length}/${this.visibleArchiveCount}`)
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_secondary'))
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+
+      Button() {
+        Row({ space: 6 }) {
+          Image($r('app.media.icon_trash'))
+            .width(16)
+            .height(16)
+            .renderMode(ImageRenderMode.Template)
+            .fillColor(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting ?
+              Color.White : $r('app.color.error'))
+          Text(this.selectedArchiveIds.length > 0 ?
+            `${localized('删除')} (${this.selectedArchiveIds.length})` :
+            localized('删除'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting ?
+              Color.White : $r('app.color.error'))
+        }
+        .padding({ left: 18, right: 18 })
+      }
+      .height(42)
+      .borderRadius(21)
+      .backgroundColor(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting ?
+        $r('app.color.error') : $r('app.color.error_soft'))
+      .enabled(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting)
+      .accessibilityText(localized('删除选中档案'))
+      .onClick(() => {
+        this.confirmBatchDelete();
+      })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 460 })
+    .padding({ left: 18, right: 12, top: 8, bottom: 8 })
+    .margin({ left: 20, right: 20, bottom: 14 })
+    .borderRadius(30)
+    .backgroundColor($r('app.color.surface_glass'))
+    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 26, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 8 })
   }
 
   @Builder
@@ -1006,25 +1211,67 @@ struct Index {
 
       List({ space: 2 }) {
         ListItem() {
-          this.categoryPopupOption(localized('全部'), '')
+          this.categoryPopupOption(localized('全部'), '', false)
         }
         ForEach(this.categories, (category: CategoryItem) => {
           ListItem() {
-            this.categoryPopupOption(category.name, category.id)
+            this.categoryPopupOption(
+              category.name,
+              category.id,
+              this.bookmarkCategoryId === category.id
+            )
           }
-        }, (category: CategoryItem) => `category-popup-${category.id}`)
+        }, (category: CategoryItem) =>
+          `category-popup-${category.id}-${category.name}-${this.bookmarkCategoryId === category.id}`)
       }
       .width('100%')
-      .height(Math.min((this.categories.length + 1) * 44, 352))
+      .height(Math.min((this.categories.length + 1) * 44, 320))
       .scrollBar(BarState.Auto)
+
+      Divider()
+        .color($r('app.color.divider'))
+        .margin({ top: 4, bottom: 2 })
+
+      Row({ space: 8 }) {
+        Image($r('app.media.icon_category'))
+          .width(15)
+          .height(15)
+          .renderMode(ImageRenderMode.Template)
+          .fillColor($r('app.color.accent_text'))
+        Text(localized('管理分类与收藏夹'))
+          .fontSize(13.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.accent_text'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(40)
+      .padding({ left: 10, right: 10 })
+      .borderRadius(10)
+      .backgroundColor($r('app.color.accent_soft'))
+      .onClick(() => {
+        this.isCategoryPopupVisible = false;
+        this.pathStack.pushPath({
+          name: 'CategoryManage',
+          param: new Object()
+        });
+      })
     }
     .width(248)
     .padding(8)
   }
 
   @Builder
-  private categoryPopupOption(label: string, categoryId: string) {
+  private categoryPopupOption(label: string, categoryId: string, isBookmark: boolean) {
     Row({ space: 8 }) {
+      if (isBookmark) {
+        Image($r('app.media.icon_bookmark_filled'))
+          .width(13)
+          .height(13)
+          .renderMode(ImageRenderMode.Template)
+          .fillColor($r('app.color.tag_language_text'))
+          .hitTestBehavior(HitTestMode.None)
+      }
       Text(label)
         .copyOption(CopyOptions.LocalDevice)
         .fontSize(15)
@@ -1162,6 +1409,8 @@ struct Index {
   @Builder
   private archiveRow(archive: ArchiveItem) {
     Row({ space: 14 }) {
+      ArchiveSelectionCheckCircle({ archiveId: archive.id })
+
       ArchiveCoverView({
         archiveId: archive.id,
         fileExtension: archive.fileExtension,
@@ -1383,6 +1632,11 @@ struct Index {
       } catch (error) {
         // Keep the last local category list if only the category request fails.
       }
+      try {
+        this.bookmarkCategoryId = await client.fetchBookmarkLink();
+      } catch (error) {
+        // Bookmark link is optional on older servers.
+      }
       if (requestId !== this.libraryRequestId) {
         // Another listing was started while this one was in flight.
         return;
@@ -1532,14 +1786,39 @@ struct Index {
     // Progress recorded while this page was in flight is newer than the server's
     // copy, so it is applied before the rows become visible.
     this.mergePendingProgress(page.archives);
+    const isUnfiltered: boolean =
+      this.searchText.trim().length === 0 && this.selectedCategoryId.length === 0;
+    const existingAllIds: Set<string> = new Set<string>();
+    for (let index: number = 0; index < this.allArchives.length; index += 1) {
+      existingAllIds.add(this.allArchives[index].id);
+    }
+    const existingCompleteIds: Set<string> = new Set<string>();
+    if (isUnfiltered) {
+      for (let index: number = 0; index < this.completeArchiveIndex.length; index += 1) {
+        existingCompleteIds.add(this.completeArchiveIndex[index].id);
+      }
+    }
+    const uniqueNew: Array<ArchiveItem> = [];
     for (let index: number = 0; index < page.archives.length; index += 1) {
       const archive: ArchiveItem = page.archives[index];
-      this.completeArchiveIndex.push(archive);
       this.archiveById.set(archive.id, archive);
+      if (!existingAllIds.has(archive.id)) {
+        existingAllIds.add(archive.id);
+        this.allArchives.push(archive);
+        uniqueNew.push(archive);
+      }
+      if (isUnfiltered && this.completeArchiveIndex !== this.allArchives &&
+        !existingCompleteIds.has(archive.id)) {
+        existingCompleteIds.add(archive.id);
+        this.completeArchiveIndex.push(archive);
+      }
     }
-    this.loadedCount = this.completeArchiveIndex.length;
+    this.loadedCount += page.archives.length;
     this.totalCount = page.total > 0 ? page.total : this.loadedCount;
-    this.archiveDataSource.append(page.archives);
+    const toAppend: Array<ArchiveItem> = this.hideCompleted ?
+      uniqueNew.filter((archive: ArchiveItem) => archive.readingState !== 2) :
+      uniqueNew;
+    this.archiveDataSource.append(toAppend);
     this.visibleArchiveCount = this.archiveDataSource.totalCount();
     AppLog.detail('library', `page appended: ${this.loadedCount}/${this.totalCount}`);
   }
@@ -1555,27 +1834,30 @@ struct Index {
     categories: Array<CategoryItem>, silent: boolean, sortBy: string, descending: boolean,
     filter: string, categoryId: string): Promise<void> {
     const archives: Array<ArchiveItem> = firstPage.archives;
-    this.completeArchiveIndex = archives;
-    this.allArchives = archives;
+    const isUnfilteredLibrary: boolean = filter.length === 0 && categoryId.length === 0;
+    if (isUnfilteredLibrary) {
+      this.completeArchiveIndex = archives.slice();
+    }
+    this.allArchives = archives.slice();
     this.categories = categories;
     this.loadedCount = archives.length;
     this.totalCount = firstPage.total;
-    this.reindexArchiveLookup(archives);
+    this.reindexArchiveLookup(isUnfilteredLibrary ? archives : this.completeArchiveIndex.concat(archives));
     // Positions recorded while this refresh was in flight are newer than what
     // the server just reported, so they are folded into the new instances
-    // before the overlay is dropped. The refresh takes up to four minutes to
-    // time out, so a page turn during it is an ordinary event, and a server
-    // that keeps progress on the client reports zero here.
+    // before the overlay is dropped.
     this.mergePendingProgress(archives);
-    try {
-      this.indexCacheRepository(this.serverUrl).save(archives, categories);
-      // The rows above are in the index that was just written, so the overlay
-      // no longer holds anything the index does not.
-      this.pendingProgress = {};
-      this.pendingReadTimes = {};
-      await this.progressOverlayRepository().clear();
-    } catch (error) {
-      // A successful refresh remains usable if local index persistence fails.
+    if (isUnfilteredLibrary) {
+      try {
+        this.indexCacheRepository(this.serverUrl).save(archives, categories);
+        // The rows above are in the index that was just written, so the overlay
+        // no longer holds anything the index does not.
+        this.pendingProgress = {};
+        this.pendingReadTimes = {};
+        await this.progressOverlayRepository().clear();
+      } catch (error) {
+        // A successful refresh remains usable if local index persistence fails.
+      }
     }
     this.applyArchiveFilter();
     this.libraryError = '';
@@ -1659,16 +1941,25 @@ struct Index {
       this.libraryError = localized('暂无本地档案索引，请点击右上角刷新');
       return;
     }
-    this.completeArchiveIndex = cached.archives;
-    this.allArchives = cached.archives;
+    const seenIds: Set<string> = new Set<string>();
+    const uniqueCached: Array<ArchiveItem> = [];
+    for (let index: number = 0; index < cached.archives.length; index += 1) {
+      const archive: ArchiveItem = cached.archives[index];
+      if (!seenIds.has(archive.id)) {
+        seenIds.add(archive.id);
+        uniqueCached.push(archive);
+      }
+    }
+    this.completeArchiveIndex = uniqueCached.slice();
+    this.allArchives = uniqueCached.slice();
     this.categories = cached.categories;
-    this.totalCount = cached.archives.length;
-    this.loadedCount = cached.archives.length;
+    this.totalCount = uniqueCached.length;
+    this.loadedCount = uniqueCached.length;
     this.selectedCategoryId = '';
     this.selectedCategoryName = '全部';
     this.searchText = '';
     this.libraryError = '';
-    this.reindexArchiveLookup(cached.archives);
+    this.reindexArchiveLookup(uniqueCached);
     this.applyArchiveFilter();
     // Positions written after the index snapshot are applied on top of it.
     this.applyProgressOverlay().catch(() => {});
@@ -1762,32 +2053,90 @@ struct Index {
   ): Promise<Array<ArchiveItem>> {
     if (category.search.length === 0) {
       const archiveIds: Array<string> = category.archiveIds;
-      return this.completeArchiveIndex.filter((archive: ArchiveItem) => {
+      const localMatches: Array<ArchiveItem> = this.completeArchiveIndex.filter((archive: ArchiveItem) => {
         return archiveIds.indexOf(archive.id) >= 0;
       });
+      if (localMatches.length >= archiveIds.length || this.serverUrl.length === 0) {
+        return localMatches;
+      }
     }
     const client: LanraragiApiClient =
       new LanraragiApiClient(this.serverUrl, this.apiKey);
-    AppLog.info('library', `dynamic category ${categoryId} "${category.search}" via /api/search`);
-    return client.fetchArchivesForCategory(categoryId);
+    AppLog.info('library', `category ${categoryId} "${category.search}" via /api/search`);
+    const fetched: Array<ArchiveItem> = await client.fetchArchivesForCategory(categoryId);
+    this.mergePendingProgress(fetched);
+    return fetched;
   }
 
   private progressOverlayRepository(): LibraryProgressOverlayRepository {
     const context: common.UIAbilityContext =
       this.getUIContext().getHostContext() as common.UIAbilityContext;
-    return new LibraryProgressOverlayRepository(context);
+    return new LibraryProgressOverlayRepository(context, this.serverUrl);
+  }
+
+  private bookmarkCategoryLabel(): string {
+    for (let index: number = 0; index < this.categories.length; index += 1) {
+      if (this.categories[index].id === this.bookmarkCategoryId) {
+        return this.categories[index].name;
+      }
+    }
+    return localized('收藏夹');
+  }
+
+  private async onGlobalCategoriesChanged(): Promise<void> {
+    if (this.serverUrl.length === 0) {
+      return;
+    }
+    try {
+      const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+      const refreshedCategories: Array<CategoryItem> = await client.fetchCategories();
+      this.categories = refreshedCategories;
+      try {
+        this.bookmarkCategoryId = await client.fetchBookmarkLink();
+      } catch (bookmarkError) {
+        // Keep previous bookmark id if endpoint fails.
+      }
+      if (this.selectedCategoryId.length > 0) {
+        let matched: CategoryItem | undefined = undefined;
+        for (let index: number = 0; index < refreshedCategories.length; index += 1) {
+          if (refreshedCategories[index].id === this.selectedCategoryId) {
+            matched = refreshedCategories[index];
+            break;
+          }
+        }
+        if (matched === undefined) {
+          this.selectedCategoryId = '';
+          this.selectedCategoryName = localized('全部');
+          this.allArchives = this.completeArchiveIndex.slice();
+          this.loadedCount = this.allArchives.length;
+          this.totalCount = this.allArchives.length;
+          this.applyArchiveFilter();
+        } else {
+          this.selectedCategoryName = matched.name;
+          this.allArchives = await this.archivesOfCategory(matched.id, matched);
+          this.loadedCount = this.allArchives.length;
+          this.totalCount = this.allArchives.length;
+          this.applyArchiveFilter();
+        }
+      }
+    } catch (error) {
+      // Category refresh will retry on next library reload.
+    }
   }
 
   private async selectCategory(categoryId: string, categoryName: string): Promise<void> {
     if (this.isLibraryLoading || categoryId === this.selectedCategoryId) {
       return;
     }
+    if (this.isSelectionMode) {
+      this.exitSelectionMode();
+    }
     this.isLibraryLoading = true;
     this.libraryError = '';
     this.searchText = '';
     try {
       if (categoryId.length === 0) {
-        this.allArchives = this.completeArchiveIndex;
+        this.allArchives = this.completeArchiveIndex.slice();
       } else {
         let selectedCategory: CategoryItem | undefined = undefined;
         for (let index: number = 0; index < this.categories.length; index += 1) {
@@ -1867,7 +2216,15 @@ struct Index {
    * order of the list is the order the pages arrived in.
    */
   private applyArchiveFilter(): void {
-    let filtered: Array<ArchiveItem> = this.allArchives.slice();
+    const seenIds: Set<string> = new Set<string>();
+    let filtered: Array<ArchiveItem> = [];
+    for (let index: number = 0; index < this.allArchives.length; index += 1) {
+      const archive: ArchiveItem = this.allArchives[index];
+      if (!seenIds.has(archive.id)) {
+        seenIds.add(archive.id);
+        filtered.push(archive);
+      }
+    }
     if (this.hideCompleted) {
       filtered = filtered.filter((archive: ArchiveItem) => {
         return archive.readingState !== 2;
@@ -1899,14 +2256,22 @@ struct Index {
     this.isSearchMode = true;
     this.applyArchiveFilter();
     this.pathStack.clear();
+    this.reloadLibrary(false);
   }
 
   private exitSearchMode(): void {
+    const hadQuery: boolean = this.searchText.trim().length > 0;
     this.searchText = '';
     this.isSearchMode = false;
     this.isHeaderHidden = false;
     this.scrollDeltaAccumulator = 0;
-    this.applyArchiveFilter();
+    if (hadQuery) {
+      this.allArchives = this.completeArchiveIndex.slice();
+      this.applyArchiveFilter();
+      this.reloadLibrary(false);
+    } else {
+      this.applyArchiveFilter();
+    }
   }
 
   private applySortDirection(ascending: boolean): void {
@@ -1914,6 +2279,7 @@ struct Index {
     this.isSortPopupVisible = false;
     this.applyArchiveFilter();
     this.saveLibrarySettings();
+    this.reloadLibrary(false);
   }
 
   private sortModeLabels(): Array<string> {
@@ -2046,6 +2412,184 @@ struct Index {
           this.allArchives[index] = updated;
         }
       }
+    }
+  }
+
+  private publishSelectionState(active: boolean, ids: Array<string>): void {
+    this.isSelectionMode = active;
+    this.selectedArchiveIds = ids;
+    AppStorage.setOrCreate('lanarkSelectionMode', active);
+    AppStorage.setOrCreate('lanarkSelectedIds', ids.slice());
+  }
+
+  private enterSelectionMode(): void {
+    this.isCategoryPopupVisible = false;
+    this.isSortPopupVisible = false;
+    this.isHeaderHidden = false;
+    this.scrollDeltaAccumulator = 0;
+    this.publishSelectionState(true, []);
+  }
+
+  private enterSelectionModeWith(archiveId: string): void {
+    this.isCategoryPopupVisible = false;
+    this.isSortPopupVisible = false;
+    this.isHeaderHidden = false;
+    this.scrollDeltaAccumulator = 0;
+    if (this.isSelectionMode) {
+      this.toggleArchiveSelection(archiveId);
+      return;
+    }
+    this.publishSelectionState(true, archiveId.length > 0 ? [archiveId] : []);
+  }
+
+  private exitSelectionMode(): void {
+    this.publishSelectionState(false, []);
+  }
+
+  private toggleArchiveSelection(archiveId: string): void {
+    if (this.isBatchDeleting || archiveId.length === 0) {
+      return;
+    }
+    const existingIndex: number = this.selectedArchiveIds.indexOf(archiveId);
+    const next: Array<string> = this.selectedArchiveIds.slice();
+    if (existingIndex >= 0) {
+      next.splice(existingIndex, 1);
+    } else {
+      next.push(archiveId);
+    }
+    this.publishSelectionState(true, next);
+  }
+
+  private isAllVisibleSelected(): boolean {
+    const visible: Array<string> = this.archiveDataSource.visibleIds();
+    if (visible.length === 0 || this.selectedArchiveIds.length < visible.length) {
+      return false;
+    }
+    const selectedSet: Set<string> = new Set<string>(this.selectedArchiveIds);
+    return visible.every((id: string) => selectedSet.has(id));
+  }
+
+  private toggleSelectAllVisible(): void {
+    if (this.isBatchDeleting) {
+      return;
+    }
+    if (this.isAllVisibleSelected()) {
+      this.publishSelectionState(true, []);
+    } else {
+      this.publishSelectionState(true, this.archiveDataSource.visibleIds());
+    }
+  }
+
+  private async confirmBatchDelete(): Promise<void> {
+    if (this.isBatchDeleting || this.selectedArchiveIds.length === 0 ||
+      this.serverUrl.length === 0) {
+      return;
+    }
+    const targets: Array<string> = this.selectedArchiveIds.slice();
+    try {
+      const result: BatchDeleteDialogResult = await
+        (this.getUIContext().getPromptAction().showDialog({
+          title: localized(`确认删除选中的 ${targets.length} 个档案？`,
+            `Delete ${targets.length} selected archives?`),
+          message: localized('这些档案的文件和元数据将从服务器永久删除，同时清理本机离线副本与缓存，此操作无法撤销。'),
+          buttons: [
+            { text: localized('取消'), color: $r('app.color.text_secondary') },
+            { text: localized('删除'), color: $r('app.color.error') }
+          ]
+        }) as Promise<BatchDeleteDialogResult>);
+      if (result.index !== 1) {
+        return;
+      }
+      await this.executeBatchDelete(targets);
+    } catch (error) {
+      // Closing or cancelling the dialog must not alter the library.
+    }
+  }
+
+  private async executeBatchDelete(archiveIds: Array<string>): Promise<void> {
+    if (archiveIds.length === 0 || this.serverUrl.length === 0) {
+      return;
+    }
+    this.isBatchDeleting = true;
+    this.batchDeleteDone = 0;
+    this.batchDeleteTotal = archiveIds.length;
+    const deletedIds: Array<string> = [];
+    const failedIds: Array<string> = [];
+    AppLog.warn('library', `batch delete requested for ${archiveIds.length} archive(s)`);
+    try {
+      const context: common.UIAbilityContext =
+        this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+      const imageCache: ImageDiskCache = new ImageDiskCache(context, this.serverUrl);
+      const offlineCache: OfflineArchiveCache = new OfflineArchiveCache(context, this.serverUrl);
+      const offlineProgressRepo: OfflineProgressRepository =
+        new OfflineProgressRepository(context);
+
+      for (let index: number = 0; index < archiveIds.length; index += 1) {
+        const archiveId: string = archiveIds[index];
+        try {
+          await DownloadManager.cancelAndWait(archiveId);
+          await client.deleteArchive(archiveId);
+          imageCache.clearArchiveCover(archiveId);
+          imageCache.clearArchivePagesAsync(archiveId).catch(() => {});
+          offlineCache.clearArchive(archiveId);
+          await offlineProgressRepo.clear(archiveId);
+          deletedIds.push(archiveId);
+        } catch (error) {
+          AppLog.error('library',
+            `batch delete failed for ${archiveId}: ${AppLog.describe(error)}`);
+          failedIds.push(archiveId);
+        }
+        this.batchDeleteDone = index + 1;
+      }
+
+      if (deletedIds.length > 0) {
+        const deletedSet: Set<string> = new Set<string>(deletedIds);
+        deletedIds.forEach((archiveId: string) => {
+          this.archiveById.delete(archiveId);
+        });
+        this.completeArchiveIndex = this.completeArchiveIndex.filter((archive: ArchiveItem) => {
+          return !deletedSet.has(archive.id);
+        });
+        this.allArchives = this.allArchives.filter((archive: ArchiveItem) => {
+          return !deletedSet.has(archive.id);
+        });
+        this.categories.forEach((category: CategoryItem) => {
+          for (let i: number = category.archiveIds.length - 1; i >= 0; i -= 1) {
+            if (deletedSet.has(category.archiveIds[i])) {
+              category.archiveIds.splice(i, 1);
+            }
+          }
+        });
+        this.loadedCount = this.completeArchiveIndex.length;
+        this.totalCount = Math.max(this.totalCount - deletedIds.length, this.allArchives.length);
+        this.applyArchiveFilter();
+        try {
+          this.indexCacheRepository(this.serverUrl).save(
+            this.completeArchiveIndex,
+            this.categories
+          );
+        } catch (saveError) {
+          // Server deletion already succeeded; cache rewrite will recover on next refresh.
+        }
+        AppStorage.setOrCreate('lanarkCategoriesChangedToken', `${Date.now()}`);
+      }
+    } finally {
+      this.isBatchDeleting = false;
+      this.batchDeleteDone = 0;
+      this.batchDeleteTotal = 0;
+    }
+
+    if (failedIds.length === 0) {
+      this.exitSelectionMode();
+      this.showToast(localized(`已删除 ${deletedIds.length} 个档案`,
+        `Deleted ${deletedIds.length} archives`));
+    } else if (deletedIds.length > 0) {
+      this.publishSelectionState(true, failedIds);
+      this.showToast(localized(`已删除 ${deletedIds.length} 个，${failedIds.length} 个删除失败`,
+        `Deleted ${deletedIds.length}, ${failedIds.length} failed`));
+    } else {
+      this.showToast(localized('删除档案失败'));
     }
   }
 
@@ -2182,8 +2726,16 @@ struct Index {
   }
 
   private applyServerConfig(config: ServerConfig): void {
+    if (this.isSelectionMode) {
+      this.exitSelectionMode();
+    }
     this.serverUrl = config.serverUrl;
     this.apiKey = config.apiKey;
+    this.serverPageSize = 0;
+    this.pendingProgress = {};
+    this.pendingReadTimes = {};
+    this.loadedCount = 0;
+    this.totalCount = 0;
     this.errorMessage = '';
     this.restoreCachedLibrary(config.serverUrl);
     // The library page's own aboutToAppear does not run again when the settings
@@ -2197,8 +2749,16 @@ struct Index {
   }
 
   private applyClearedServerConfig(): void {
+    if (this.isSelectionMode) {
+      this.exitSelectionMode();
+    }
     this.serverUrl = '';
     this.apiKey = '';
+    this.serverPageSize = 0;
+    this.pendingProgress = {};
+    this.pendingReadTimes = {};
+    this.loadedCount = 0;
+    this.totalCount = 0;
     this.completeArchiveIndex = [];
     this.allArchives = [];
     this.categories = [];

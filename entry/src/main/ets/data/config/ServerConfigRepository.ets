@@ -186,6 +186,9 @@ export class ServerConfigRepository {
         activeId = active.id === profileId ? updated.id : active.id;
       }
       await this.persistProfiles(next, activeId);
+      if (profileId.length > 0 && profileId !== updated.id) {
+        await this.removeApiKey(this.profileAlias(profileId));
+      }
       AppLog.info('config', `server saved without verification (profiles=${next.length})`);
     } catch (error) {
       throw new Error(`${localized('保存服务器配置失败：', 'Failed to save server settings: ')}${this.errorMessage(error)}`);

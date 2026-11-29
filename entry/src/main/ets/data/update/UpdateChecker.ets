@@ -90,6 +90,7 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo> {
       },
       expectDataType: http.HttpDataType.STRING,
       usingCache: false,
+      maxLimit: 2 * 1024 * 1024,
       connectTimeout: REQUEST_TIMEOUT_MS,
       readTimeout: REQUEST_TIMEOUT_MS
     });
@@ -106,7 +107,7 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo> {
       return new ReleaseInfo('', '', '', '');
     }
     const tag: string = extractTag(entry);
-    if (tag.length === 0) {
+    if (tag.length === 0 || !/^[A-Za-z0-9._-]+$/.test(tag)) {
       throw new Error(localized('版本服务返回的内容无法识别'));
     }
     return new ReleaseInfo(

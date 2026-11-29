@@ -9,6 +9,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { AppLog } from '../data/log/AppLog';
 import { PRIVACY_COVER_KEY, privacyCoverForStageEvent } from '../common/PrivacyCover';
+import { invalidateLanguageCache } from '../common/Localization';
 
 const DOMAIN: number = 0x0000;
 
@@ -28,6 +29,9 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(PRIVACY_COVER_KEY, false);
     AppStorage.setOrCreate('lanarkLastUpdatedCoverId', '');
     AppStorage.setOrCreate('lanarkLastUpdatedProgress', '');
+    AppStorage.setOrCreate('lanarkCategoriesChangedToken', '');
+    AppStorage.setOrCreate('lanarkSelectionMode', false);
+    AppStorage.setOrCreate('lanarkSelectedIds', []);
     try {
       this.context.getApplicationContext()
         .setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
@@ -152,6 +156,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    invalidateLanguageCache();
     // The page background follows the light and dark palettes, so the bar that
     // continues it has to be repainted on a theme change as well.
     if (this.mainWindow !== undefined) {

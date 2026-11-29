@@ -4,11 +4,15 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { AppLog } from '../log/AppLog';
 import {
   ArchiveIndexPageResult,
+  ArchiveIndexPayload,
   ArchiveItem,
   ArchivePagesPayload,
   ArchivePagesResult,
   ArchiveSearchPayload,
   CategoryItem,
+  CategoryPayload,
+  MinionJobStatus,
+  PageThumbnailJobResult,
   ReaderPage,
   ServerInfo
 } from '../../domain/model/LanraragiModels';
@@ -108,10 +112,21 @@ export class LanraragiApiClient {
     if (!normalized.startsWith('http://') && !normalized.startsWith('https://')) {
       throw new Error(localized('服务器地址必须以 http:// 或 https:// 开头'));
     }
+    if (normalized.indexOf('\\') >= 0 || normalized.indexOf('?') >= 0 ||
+      normalized.indexOf('#') >= 0 || /\s/.test(normalized)) {
+      throw new Error(localized('服务器地址包含非法字符', 'Server address contains invalid characters'));
+    }
+    const schemeEnd: number = normalized.indexOf('://');
+    const rest: string = normalized.substring(schemeEnd + 3);
+    const slashIndex: number = rest.indexOf('/');
+    const authority: string = slashIndex >= 0 ? rest.substring(0, slashIndex) : rest;
+    if (authority.length === 0 || authority.indexOf('@') >= 0) {
+      throw new Error(localized('请输入完整的服务器地址'));
+    }
     while (normalized.endsWith('/')) {
       normalized = normalized.substring(0, normalized.length - 1);
     }
-    if (normalized.length <= 'http://'.length) {
+    if (normalized.length <= schemeEnd + 3) {
       throw new Error(localized('请输入完整的服务器地址'));
     }
     return normalized;
@@ -244,15 +259,257 @@ export class LanraragiApiClient {
     return ArchiveItem.listFromPayloads(payload.data);
   }
 
-  async fetchArchiveThumbnail(archiveId: string, page: number = 0): Promise<ArrayBuffer | undefined> {
+  async fetchArchiveThumbnail(
+    archiveId: string,
+    page: number = 0,
+    abortable: boolean = false
+  ): Promise<ArrayBuffer | undefined> {
     const path: string =
-      `/api/archives/${archiveId}/thumbnail?no_fallback=true&page=${page}`;
-    return this.fetchImage(this.baseUrl + path);
+      `/api/archives/${encodeURIComponent(archiveId)}/thumbnail?no_fallback=true&page=${page}`;
+    return this.fetchImage(this.baseUrl + path, archiveId, page, undefined, false, abortable);
+  }
+
+  /**
+   * Fetches a single page thumbnail directly without waiting on the single-slot
+   * full-page preload queue, so the reader thumbnail grid populates smoothly.
+   * Returns `undefined` when the server answers HTTP 202 (still generating).
+   */
+  async fetchPageThumbnailFast(
+    archiveId: string,
+    oneBasedPage: number
+  ): Promise<ArrayBuffer | undefined> {
+    const page: number = Math.max(Math.floor(oneBasedPage), 1);
+    const url: string =
+      `${this.baseUrl}/api/archives/${encodeURIComponent(archiveId)}/thumbnail?no_fallback=true&page=${page}`;
+    const request: http.HttpRequest = http.createHttp();
+    try {
+      const response: http.HttpResponse = await request.request(url, {
+        method: http.RequestMethod.GET,
+        header: this.requestHeaders('image/*'),
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        usingCache: false,
+        maxLimit: 16 * 1024 * 1024,
+        connectTimeout: REQUEST_TIMEOUT_MS,
+        readTimeout: REQUEST_TIMEOUT_MS
+      });
+      if (response.responseCode === 202) {
+        return undefined;
+      }
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        throw new Error(`HTTP ${response.responseCode}`);
+      }
+      if (!(response.result instanceof ArrayBuffer) || response.result.byteLength === 0) {
+        throw new Error('non-binary thumbnail response');
+      }
+      return response.result;
+    } catch (error) {
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error(localized('加载缩略图失败', 'Failed to load thumbnail'));
+    } finally {
+      request.destroy();
+    }
+  }
+
+  async fetchArchiveMetadata(archiveId: string): Promise<ArchiveItem> {
+    const path: string = `/api/archives/${encodeURIComponent(archiveId)}/metadata`;
+    const responseText: string = await this.fetchJsonText(path, localized('档案元数据'));
+    const payload: ArchiveIndexPayload = JSON.parse(responseText) as ArchiveIndexPayload;
+    return new ArchiveItem(payload);
+  }
+
+  async addArchiveTocEntry(
+    archiveId: string,
+    oneBasedPage: number,
+    title: string
+  ): Promise<void> {
+    const page: number = Math.max(Math.floor(oneBasedPage), 1);
+    const trimmedTitle: string = title.trim();
+    if (trimmedTitle.length === 0) {
+      throw new Error(localized('请输入章节标题'));
+    }
+    const path: string =
+      `/api/archives/${encodeURIComponent(archiveId)}/toc?page=${page}&title=${encodeURIComponent(trimmedTitle)}`;
+    await this.requestJsonOperation(http.RequestMethod.PUT, path, localized('添加目录'));
+  }
+
+  async removeArchiveTocEntry(archiveId: string, oneBasedPage: number): Promise<void> {
+    const page: number = Math.max(Math.floor(oneBasedPage), 1);
+    const path: string = `/api/archives/${encodeURIComponent(archiveId)}/toc?page=${page}`;
+    await this.requestJsonOperation(http.RequestMethod.DELETE, path, localized('删除目录'));
+  }
+
+  async queueArchivePageThumbnails(
+    archiveId: string,
+    force: boolean = false
+  ): Promise<PageThumbnailJobResult> {
+    const path: string =
+      `/api/archives/${encodeURIComponent(archiveId)}/files/thumbnails?force=${force ? 'true' : 'false'}`;
+    AppLog.detail('http', `POST ${path}`);
+    const request: http.HttpRequest = http.createHttp();
+    try {
+      const response: http.HttpResponse = await request.request(this.baseUrl + path, {
+        method: http.RequestMethod.POST,
+        header: this.requestHeaders('application/json'),
+        expectDataType: http.HttpDataType.STRING,
+        usingCache: false,
+        connectTimeout: REQUEST_TIMEOUT_MS,
+        readTimeout: REQUEST_TIMEOUT_MS
+      });
+      if (response.responseCode === 200) {
+        return new PageThumbnailJobResult(0, true);
+      }
+      if (response.responseCode === 202) {
+        let jobId: number = 0;
+        if (typeof response.result === 'string' && response.result.trim().length > 0) {
+          try {
+            const payload: Record<string, Object> =
+              JSON.parse(response.result) as Record<string, Object>;
+            const rawJob: Object | undefined = payload['job'];
+            if (typeof rawJob === 'number') {
+              jobId = rawJob;
+            } else if (typeof rawJob === 'string') {
+              const parsed: number = Number.parseInt(rawJob, 10);
+              if (!Number.isNaN(parsed)) {
+                jobId = parsed;
+              }
+            }
+          } catch (parseError) {
+            // Fall through with jobId 0.
+          }
+        }
+        return new PageThumbnailJobResult(jobId, false);
+      }
+      throw new Error(this.httpStatusError(localized('生成页面缩略图'), response.responseCode));
+    } catch (error) {
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error(localized('生成页面缩略图失败', 'Failed to queue page thumbnails'));
+    } finally {
+      request.destroy();
+    }
+  }
+
+  async fetchMinionJobStatus(jobId: number): Promise<MinionJobStatus> {
+    const path: string = `/api/minion/${Math.floor(jobId)}`;
+    const responseText: string = await this.fetchJsonText(path, localized('后台任务状态'));
+    const payload: Record<string, Object> = JSON.parse(responseText) as Record<string, Object>;
+    const state: string = typeof payload['state'] === 'string' ? payload['state'] as string : '';
+    const task: string = typeof payload['task'] === 'string' ? payload['task'] as string : '';
+    const error: string = typeof payload['error'] === 'string' ? payload['error'] as string : '';
+    return new MinionJobStatus(state, task, error);
   }
 
   async fetchCategories(): Promise<Array<CategoryItem>> {
     const responseText: string = await this.fetchJsonText('/api/categories', localized('分类列表'));
     return CategoryItem.listFromJson(responseText);
+  }
+
+  async fetchArchiveCategories(archiveId: string): Promise<Array<CategoryItem>> {
+    const path: string = `/api/archives/${encodeURIComponent(archiveId)}/categories`;
+    const responseText: string = await this.fetchJsonText(path, localized('档案所属分类'));
+    const payload: Record<string, Object> = JSON.parse(responseText) as Record<string, Object>;
+    const rawList: Object | undefined = payload['categories'];
+    if (Array.isArray(rawList)) {
+      return CategoryItem.listFromPayloads(rawList as Array<CategoryPayload>);
+    }
+    return [];
+  }
+
+  async createCategory(
+    name: string,
+    search: string = '',
+    pinned: boolean = false
+  ): Promise<string> {
+    const trimmedName: string = name.trim();
+    if (trimmedName.length === 0) {
+      throw new Error(localized('请输入分类名称'));
+    }
+    const fields: Array<string> = [
+      `name=${encodeURIComponent(trimmedName)}`,
+      `pinned=${pinned ? 'true' : 'false'}`
+    ];
+    const trimmedSearch: string = search.trim();
+    if (trimmedSearch.length > 0) {
+      fields.push(`search=${encodeURIComponent(trimmedSearch)}`);
+    }
+    const payload: Record<string, Object> = await this.requestJsonOperation(
+      http.RequestMethod.PUT,
+      '/api/categories',
+      localized('创建分类'),
+      fields.join('&')
+    );
+    const createdId: Object | undefined = payload['category_id'];
+    return typeof createdId === 'string' ? createdId : '';
+  }
+
+  async updateCategory(
+    categoryId: string,
+    name: string,
+    search: string = '',
+    pinned: boolean = false
+  ): Promise<void> {
+    const trimmedName: string = name.trim();
+    if (trimmedName.length === 0) {
+      throw new Error(localized('请输入分类名称'));
+    }
+    const fields: Array<string> = [
+      `name=${encodeURIComponent(trimmedName)}`,
+      `pinned=${pinned ? 'true' : 'false'}`
+    ];
+    const trimmedSearch: string = search.trim();
+    if (trimmedSearch.length > 0) {
+      fields.push(`search=${encodeURIComponent(trimmedSearch)}`);
+    }
+    await this.requestJsonOperation(
+      http.RequestMethod.PUT,
+      `/api/categories/${encodeURIComponent(categoryId)}`,
+      localized('更新分类'),
+      fields.join('&')
+    );
+  }
+
+  async deleteCategory(categoryId: string): Promise<void> {
+    await this.requestJsonOperation(
+      http.RequestMethod.DELETE,
+      `/api/categories/${encodeURIComponent(categoryId)}`,
+      localized('删除分类')
+    );
+  }
+
+  async addArchiveToCategory(categoryId: string, archiveId: string): Promise<void> {
+    const path: string =
+      `/api/categories/${encodeURIComponent(categoryId)}/${encodeURIComponent(archiveId)}`;
+    await this.requestJsonOperation(http.RequestMethod.PUT, path, localized('加入分类'));
+  }
+
+  async removeArchiveFromCategory(categoryId: string, archiveId: string): Promise<void> {
+    const path: string =
+      `/api/categories/${encodeURIComponent(categoryId)}/${encodeURIComponent(archiveId)}`;
+    await this.requestJsonOperation(http.RequestMethod.DELETE, path, localized('移出分类'));
+  }
+
+  async fetchBookmarkLink(): Promise<string> {
+    const responseText: string =
+      await this.fetchJsonText('/api/categories/bookmark_link', localized('收藏夹配置'));
+    const payload: Record<string, Object> = JSON.parse(responseText) as Record<string, Object>;
+    const categoryId: Object | undefined = payload['category_id'];
+    return typeof categoryId === 'string' ? categoryId : '';
+  }
+
+  async setBookmarkLink(categoryId: string): Promise<void> {
+    const path: string = `/api/categories/bookmark_link/${encodeURIComponent(categoryId)}`;
+    await this.requestJsonOperation(http.RequestMethod.PUT, path, localized('绑定收藏夹'));
+  }
+
+  async clearBookmarkLink(): Promise<void> {
+    await this.requestJsonOperation(
+      http.RequestMethod.DELETE,
+      '/api/categories/bookmark_link',
+      localized('取消收藏夹绑定')
+    );
   }
 
   async fetchArchivesForCategory(categoryId: string): Promise<Array<ArchiveItem>> {
@@ -278,15 +535,17 @@ export class LanraragiApiClient {
    * for it need that job id, which the plain `fetchArchivePages` drops.
    */
   async fetchArchivePagesResult(archiveId: string): Promise<ArchivePagesResult> {
-    AppLog.detail('http', `GET /api/archives/${archiveId}/files`);
+    const encodedId: string = encodeURIComponent(archiveId);
+    AppLog.detail('http', `GET /api/archives/${encodedId}/files`);
     const request: http.HttpRequest = http.createHttp();
     try {
       const response: http.HttpResponse =
-        await request.request(`${this.baseUrl}/api/archives/${archiveId}/files`, {
+        await request.request(`${this.baseUrl}/api/archives/${encodedId}/files`, {
           method: http.RequestMethod.GET,
           header: this.requestHeaders('application/json'),
           expectDataType: http.HttpDataType.STRING,
           usingCache: false,
+          maxLimit: 16 * 1024 * 1024,
           connectTimeout: REQUEST_TIMEOUT_MS,
           readTimeout: ARCHIVE_INDEX_TIMEOUT_MS
         });
@@ -341,31 +600,43 @@ export class LanraragiApiClient {
   }
 
   async updateArchiveProgress(archiveId: string, oneBasedPageNumber: number): Promise<void> {
-    const request: http.HttpRequest = http.createHttp();
-    try {
-      const response: http.HttpResponse = await request.request(
-        `${this.baseUrl}/api/archives/${archiveId}/progress/${oneBasedPageNumber}`,
-        {
-          method: http.RequestMethod.PUT,
-          header: this.requestHeaders(''),
-          expectDataType: http.HttpDataType.STRING,
-          usingCache: false,
-          connectTimeout: REQUEST_TIMEOUT_MS,
-          readTimeout: REQUEST_TIMEOUT_MS
+    const encodedId: string = encodeURIComponent(archiveId);
+    const safePage: number = Math.max(Math.floor(oneBasedPageNumber), 1);
+    const maxAttempts: number = 3;
+    for (let attempt: number = 1; attempt <= maxAttempts; attempt += 1) {
+      const request: http.HttpRequest = http.createHttp();
+      try {
+        const response: http.HttpResponse = await request.request(
+          `${this.baseUrl}/api/archives/${encodedId}/progress/${safePage}`,
+          {
+            method: http.RequestMethod.PUT,
+            header: this.requestHeaders(''),
+            expectDataType: http.HttpDataType.STRING,
+            usingCache: false,
+            connectTimeout: REQUEST_TIMEOUT_MS,
+            readTimeout: REQUEST_TIMEOUT_MS
+          }
+        );
+        if (response.responseCode === 423 && attempt < maxAttempts) {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(() => resolve(), 150 * attempt);
+          });
+          continue;
         }
-      );
-      if (response.responseCode < 200 || response.responseCode >= 300) {
-        AppLog.warn('http', `progress PUT ${archiveId}/${oneBasedPageNumber} -> HTTP ${response.responseCode}`);
-        throw new Error(`${localized('阅读进度同步返回 HTTP')} ${response.responseCode}`);
+        if (response.responseCode < 200 || response.responseCode >= 300) {
+          AppLog.warn('http', `progress PUT ${encodedId}/${safePage} -> HTTP ${response.responseCode}`);
+          throw new Error(`${localized('阅读进度同步返回 HTTP')} ${response.responseCode}`);
+        }
+        AppLog.detail('http', `progress PUT ${encodedId}/${safePage} ok`);
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.message.length > 0) {
+          throw error;
+        }
+        throw new Error(localized('同步阅读进度失败'));
+      } finally {
+        request.destroy();
       }
-      AppLog.detail('http', `progress PUT ${archiveId}/${oneBasedPageNumber} ok`);
-    } catch (error) {
-      if (error instanceof Error && error.message.length > 0) {
-        throw error;
-      }
-      throw new Error(localized('同步阅读进度失败'));
-    } finally {
-      request.destroy();
     }
   }
 
@@ -766,6 +1037,70 @@ export class LanraragiApiClient {
     return contentType.startsWith('application/') && contentType.endsWith('+xml');
   }
 
+  private httpStatusError(label: string, responseCode: number): string {
+    const status: string = `${responseCode}`;
+    const refused: boolean = status === '401' || status === '403';
+    return `${label}${localized('返回 HTTP', ' returned HTTP')} ${status}` +
+      (refused ? localized('（API Key 不正确或无权限）', ' (wrong API key or no permission)') : '');
+  }
+
+  private async requestJsonOperation(
+    method: http.RequestMethod,
+    path: string,
+    label: string,
+    formBody: string = ''
+  ): Promise<Record<string, Object>> {
+    AppLog.info('http', `${method} ${path} (${label})`);
+    const request: http.HttpRequest = http.createHttp();
+    try {
+      const headers: Record<string, string> = this.requestHeaders('application/json');
+      const options: http.HttpRequestOptions = {
+        method: method,
+        header: headers,
+        expectDataType: http.HttpDataType.STRING,
+        usingCache: false,
+        connectTimeout: REQUEST_TIMEOUT_MS,
+        readTimeout: REQUEST_TIMEOUT_MS
+      };
+      if (formBody.length > 0) {
+        headers['Content-Type'] = 'application/x-www-form-urlencoded';
+        options.extraData = formBody;
+      }
+      const response: http.HttpResponse = await request.request(this.baseUrl + path, options);
+      let payload: Record<string, Object> = {};
+      if (typeof response.result === 'string' && response.result.trim().length > 0) {
+        try {
+          payload = JSON.parse(response.result) as Record<string, Object>;
+        } catch (parseError) {
+          payload = {};
+        }
+      }
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        const serverError: Object | undefined = payload['error'];
+        if (typeof serverError === 'string' && serverError.length > 0) {
+          throw new Error(serverError);
+        }
+        throw new Error(this.httpStatusError(label, response.responseCode));
+      }
+      if (payload['success'] === 0) {
+        const serverError: Object | undefined = payload['error'];
+        if (typeof serverError === 'string' && serverError.length > 0) {
+          throw new Error(serverError);
+        }
+        throw new Error(`${label}${localized('失败', ' failed')}`);
+      }
+      return payload;
+    } catch (error) {
+      AppLog.error('http', `${method} ${path} failed: ${AppLog.describe(error)}`);
+      if (error instanceof Error && error.message.length > 0) {
+        throw error;
+      }
+      throw new Error(`${label}${localized('失败', ' failed')}`);
+    } finally {
+      request.destroy();
+    }
+  }
+
   private async fetchJsonText(path: string, label: string): Promise<string> {
     AppLog.detail('http', `GET ${path} (${label})`);
     const request: http.HttpRequest = http.createHttp();
@@ -807,8 +1142,9 @@ export class LanraragiApiClient {
    */
   private resolveArchivePageUrl(pagePath: string): string {
     if (this.isAbsoluteUrl(pagePath)) {
-      // Absolute page URLs are passed through so archives stored on another host
-      // keep working, but fetchImage strips credentials for these (see there).
+      if (!this.isSameOrigin(pagePath)) {
+        throw new Error(localized('已拦截跨源页面地址', 'Blocked cross-origin page URL'));
+      }
       return pagePath;
     }
     if (pagePath.startsWith('/')) {
@@ -888,11 +1224,21 @@ export class LanraragiApiClient {
    * server.
    */
   private originOf(url: string): string {
+    if (url.indexOf('\\') >= 0) {
+      return '';
+    }
     const match: RegExpMatchArray | null =
-      url.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(\[[^\]]+\]|[^/?#]+)/);
+      url.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(\[[^\]]+\]|[^/?#@\\]+)(?::(\d+))?(?:[/?#]|$)/);
     if (match === null) {
       return '';
     }
-    return `${match[1].toLowerCase()}://${match[2].toLowerCase()}`;
+    const scheme: string = match[1].toLowerCase();
+    const host: string = match[2].toLowerCase();
+    const rawPort: string = match[3] ?? '';
+    const isDefaultPort: boolean =
+      (scheme === 'http' && rawPort === '80') ||
+      (scheme === 'https' && rawPort === '443');
+    const portSuffix: string = rawPort.length > 0 && !isDefaultPort ? `:${rawPort}` : '';
+    return `${scheme}://${host}${portSuffix}`;
   }
 }

@@ -143,8 +143,9 @@ export class LibraryIndexCacheRepository {
    * temp files of an interrupted save were never reclaimed.
    */
   clearForServer(serverUrl: string): void {
-    this.deleteFileIfExists(this.filePath);
-    this.pruneTemporaryFiles(this.serverNamespace(serverUrl));
+    const namespace: string = this.serverNamespace(serverUrl);
+    this.deleteFileIfExists(`${this.rootPath}/${namespace}.json`);
+    this.pruneTemporaryFiles(namespace);
   }
 
   /** Removes every cached index and every leftover temp file. */

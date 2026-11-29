@@ -259,10 +259,12 @@ export struct HistoryPage {
   /** Re-filters and re-sorts the list against the current archive state. */
   private rebuild(): void {
     const all: Array<ArchiveItem> = this.archivesProvider();
+    const seenIds: Set<string> = new Set<string>();
     const selected: Array<ArchiveItem> = all.filter((archive: ArchiveItem) => {
-      if (archive.lastReadTime <= 0) {
+      if (archive.lastReadTime <= 0 || seenIds.has(archive.id)) {
         return false;
       }
+      seenIds.add(archive.id);
       // "In progress" means started but not finished; a fully read archive is
       // still part of the full history.
       return !this.onlyReading || archive.readingState === 1;

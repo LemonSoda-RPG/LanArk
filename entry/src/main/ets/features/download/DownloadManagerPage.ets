@@ -85,7 +85,8 @@ export struct DownloadManagerPage {
               ListItem() {
                 this.taskRow(task)
               }
-            }, (task: DownloadTask) => `download-task-${task.archiveId}`)
+            }, (task: DownloadTask) =>
+              `download-task-${task.archiveId}-${task.status}-${task.completedPages}-${task.totalPages}`)
           }
           .width('100%')
           .layoutWeight(1)
@@ -132,7 +133,7 @@ export struct DownloadManagerPage {
           .height(6)
           .color($r('app.color.accent'))
           .backgroundColor($r('app.color.surface_muted'))
-        Row() {
+        Row({ space: 10 }) {
           Text(`${task.completedPages}/${task.totalPages} ${localized('页', 'pages')}`)
             .copyOption(CopyOptions.LocalDevice)
             .fontSize(12)
@@ -142,8 +143,20 @@ export struct DownloadManagerPage {
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.accent_text'))
+          Button(localized('取消', 'Cancel'))
+            .type(ButtonType.Normal)
+            .height(28)
+            .fontSize(12)
+            .fontColor($r('app.color.error'))
+            .backgroundColor($r('app.color.error_soft'))
+            .borderRadius(99)
+            .padding({ left: 10, right: 10 })
+            .onClick(() => {
+              this.cancelTask(task.archiveId);
+            })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
       } else if (task.status === 'failed') {
         Text(task.errorMessage)
           .copyOption(CopyOptions.LocalDevice)
@@ -156,12 +169,53 @@ export struct DownloadManagerPage {
           .padding(10)
           .backgroundColor($r('app.color.error_soft'))
           .borderRadius(10)
+        Row({ space: 10 }) {
+          Blank()
+          Button(localized('重试', 'Retry'))
+            .type(ButtonType.Normal)
+            .height(30)
+            .fontSize(12)
+            .fontColor($r('app.color.accent_text'))
+            .backgroundColor($r('app.color.accent_soft'))
+            .borderRadius(99)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.retryTask(task.archiveId);
+            })
+          Button(localized('移除', 'Remove'))
+            .type(ButtonType.Normal)
+            .height(30)
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .backgroundColor($r('app.color.surface_muted'))
+            .borderRadius(99)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              DownloadManager.forget(task.archiveId);
+            })
+        }
+        .width('100%')
       } else {
-        Text(`${task.totalPages} ${localized('页', 'pages')} · ${localized('下载完成')}`)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
-          .fontColor($r('app.color.success'))
-          .width('100%')
+        Row({ space: 10 }) {
+          Text(`${task.totalPages} ${localized('页', 'pages')} · ${localized('下载完成')}`)
+            .copyOption(CopyOptions.LocalDevice)
+            .fontSize(12)
+            .fontColor($r('app.color.success'))
+            .layoutWeight(1)
+          Button(localized('清除', 'Clear'))
+            .type(ButtonType.Normal)
+            .height(28)
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .backgroundColor($r('app.color.surface_muted'))
+            .borderRadius(99)
+            .padding({ left: 10, right: 10 })
+            .onClick(() => {
+              DownloadManager.forget(task.archiveId);
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
     }
     .width('100%')
@@ -209,6 +263,16 @@ export struct DownloadManagerPage {
       return localized('已完成');
     }
     return localized('下载失败');
+  }
+
+  private cancelTask(archiveId: string): void {
+    DownloadManager.cancelAndWait(archiveId).catch(() => {});
+  }
+
+  private retryTask(archiveId: string): void {
+    const context: common.UIAbilityContext =
+      this.getUIContext().getHostContext() as common.UIAbilityContext;
+    DownloadManager.retry(context, archiveId);
   }
 
   private async refresh(): Promise<void> {

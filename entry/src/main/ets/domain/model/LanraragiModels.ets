@@ -74,16 +74,88 @@ export class ServerProfile {
   }
 }
 
+export interface ArchiveTocPayload {
+  page: number;
+  name: string;
+}
+
+export class ArchiveTocEntry {
+  readonly page: number;
+  readonly name: string;
+
+  constructor(page: number, name: string) {
+    this.page = page;
+    this.name = name;
+  }
+
+  static listFromPayloads(payloads?: Array<ArchiveTocPayload>): Array<ArchiveTocEntry> {
+    if (payloads === undefined || payloads.length === 0) {
+      return [];
+    }
+    const entries: Array<ArchiveTocEntry> = [];
+    for (let index: number = 0; index < payloads.length; index += 1) {
+      const item: ArchiveTocPayload = payloads[index];
+      const page: number = typeof item.page === 'number' ?
+        Math.floor(item.page) : Number.parseInt(`${item.page}`, 10);
+      const name: string = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!Number.isNaN(page) && page > 0 && name.length > 0) {
+        entries.push(new ArchiveTocEntry(page, name));
+      }
+    }
+    entries.sort((left: ArchiveTocEntry, right: ArchiveTocEntry) => left.page - right.page);
+    return entries;
+  }
+
+  toPayload(): ArchiveTocPayload {
+    return {
+      page: this.page,
+      name: this.name
+    };
+  }
+}
+
+export class PageThumbnailJobResult {
+  readonly jobId: number;
+  readonly allReady: boolean;
+
+  constructor(jobId: number = 0, allReady: boolean = false) {
+    this.jobId = jobId;
+    this.allReady = allReady;
+  }
+}
+
+export class MinionJobStatus {
+  readonly state: string;
+  readonly task: string;
+  readonly error: string;
+
+  constructor(state: string = '', task: string = '', error: string = '') {
+    this.state = state;
+    this.task = task;
+    this.error = error;
+  }
+
+  get isFinished(): boolean {
+    return this.state === 'finished';
+  }
+
+  get isFailed(): boolean {
+    return this.state === 'failed';
+  }
+}
+
 export interface ArchiveIndexPayload {
   arcid: string;
   extension: string;
   isnew: string | boolean | number;
   tags?: string;
+  summary?: string;
   title: string;
   pagecount: number;
   progress: number;
   lastreadtime?: number;
   archive_count?: number;
+  toc?: Array<ArchiveTocPayload>;
 }
 
 @Observed
@@ -92,6 +164,7 @@ export class ArchiveItem {
   readonly fileExtension: string;
   readonly isNew: boolean;
   readonly tags: string;
+  readonly summary: string;
   readonly title: string;
   readonly pageCount: number;
   progress: number;
@@ -101,6 +174,7 @@ export class ArchiveItem {
   lastReadTime: number;
   readonly archiveCount: number;
   readonly dateAdded: number;
+  readonly toc: Array<ArchiveTocEntry>;
   // `tags` never changes after construction, so the parsed forms are built once.
   // Sorting by a tag and rendering `displayTags` used to re-split the tag string
   // on every comparison and on every row render.
@@ -115,11 +189,13 @@ export class ArchiveItem {
     this.isNew = payload.isnew === true || payload.isnew === 1 ||
       payload.isnew === '1' || payload.isnew === 'true';
     this.tags = payload.tags ?? '';
+    this.summary = payload.summary ?? '';
     this.title = payload.title;
     this.pageCount = payload.pagecount;
     this.progress = payload.progress;
     this.lastReadTime = payload.lastreadtime ?? 0;
     this.archiveCount = payload.archive_count ?? 0;
+    this.toc = ArchiveTocEntry.listFromPayloads(payload.toc);
     this.dateAdded = this.extractNumericTag('date_added');
   }
 
@@ -234,11 +310,13 @@ export class ArchiveItem {
       extension: this.fileExtension,
       isnew: this.isNew,
       tags: this.tags,
+      summary: this.summary,
       title: this.title,
       pagecount: this.pageCount,
       progress: this.progress,
       lastreadtime: this.lastReadTime,
-      archive_count: this.archiveCount
+      archive_count: this.archiveCount,
+      toc: this.toc.map((entry: ArchiveTocEntry) => entry.toPayload())
     };
   }
 
@@ -307,6 +385,14 @@ export class CategoryItem {
     this.search = payload.search ?? '';
     this.pinned = payload.pinned === true || payload.pinned === 1 ||
       payload.pinned === '1' || payload.pinned === 'true';
+  }
+
+  get isStatic(): boolean {
+    return this.search.trim().length === 0;
+  }
+
+  containsArchive(archiveId: string): boolean {
+    return archiveId.length > 0 && this.archiveIds.indexOf(archiveId) >= 0;
   }
 
   static listFromJson(json: string): Array<CategoryItem> {

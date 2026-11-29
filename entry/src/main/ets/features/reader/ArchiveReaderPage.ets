@@ -18,12 +18,16 @@ import {
   ArchiveInfoRouteParams,
   ArchiveItem,
   ArchivePagesResult,
+  ArchiveTocEntry,
+  CategoryItem,
   ReaderPage,
   ReaderRouteParams,
   ServerConfig
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, localized } from '../../common/Localization';
 import { SegmentedSelector } from '../../common/UiComponents';
+import { BookmarkPickerSheet } from '../category/BookmarkPickerSheet';
+import { ReaderOverviewSheet } from './ReaderOverviewSheet';
 import { ImageDimensions } from '../../data/image/DownsamplePlanner';
 import { DecodedImageResult, ImageDownsampler } from '../../data/image/ImageDownsampler';
 import { AppLog } from '../../data/log/AppLog';
@@ -45,7 +49,7 @@ const READER_ZOOM_ACTIVE_SCALE: number = 1.01;
 // The controls overlay lets touches through to the page below it so that tapping
 // the margins still works, so a scrub on the progress bar would otherwise also
 // register as a page-turn swipe. This reserves the bar at the bottom of the page.
-const READER_CONTROLS_BAR_HEIGHT: number = 100;
+const READER_CONTROLS_BAR_HEIGHT: number = 158;
 // A swipe slides to the next page over this duration (the Swiper's own
 // transition timing); taps and slider moves stay instantaneous.
 const READER_PAGE_TURN_DURATION_MS: number = 300;
@@ -618,6 +622,9 @@ struct ReaderImageView {
           ` (steps=${decodedResult.plan.steps.length}, promote=${decodedResult.plan.canPromoteForZoom})`);
         this.canPromoteForZoom = decodedResult.plan.canPromoteForZoom;
         this.highResPromoted = !decodedResult.plan.canPromoteForZoom;
+        if (this.pixelMap !== undefined) {
+          this.pixelMap.release().catch(() => {});
+        }
         this.pixelMap = decodedResult.pixelMap;
         this.reportLoadState(ReaderPageLoadState.Loaded);
       } finally {
@@ -769,6 +776,10 @@ struct ReaderImageView {
   }
 }
 
+interface CoverPageDialogResult {
+  index: number;
+}
+
 @Component
 export struct ArchiveReaderPage {
   @Consume('pathStack') private pathStack: NavPathStack = new NavPathStack();
@@ -793,6 +804,13 @@ export struct ArchiveReaderPage {
   @State private apiKey: string = '';
   @State private controlsVisible: boolean = false;
   @State private readerSettingsVisible: boolean = false;
+  @State private overviewVisible: boolean = false;
+  @State private overviewInitialTab: number = 0;
+  @State private bookmarkPickerVisible: boolean = false;
+  @State private tocEntries: Array<ArchiveTocEntry> = [];
+  @State private memberCategoryIds: Array<string> = [];
+  @StorageProp('lanarkCategoriesChangedToken') @Watch('onGlobalCategoriesChanged')
+  private categoriesChangedToken: string = '';
   @State private isUpdatingCover: boolean = false;
   @State private readDirectionIndex: number = 0;
   @State private readerModeIndex: number = 0;
@@ -833,6 +851,7 @@ export struct ArchiveReaderPage {
   }
 
   aboutToDisappear(): void {
+    this.flushRemoteProgressSync();
     this.restoreReaderWindow();
   }
 
@@ -840,6 +859,7 @@ export struct ArchiveReaderPage {
     // Before anything else: work started for this reader checks this flag after
     // every await, so setting it first keeps later writes off a dead component.
     this.disposed = true;
+    this.flushRemoteProgressSync();
     // The page still being fetched is killed rather than left to finish. Left
     // alone it would hold the connection and the download queue's only slot until
     // the server answered, which for a page it cannot produce is never, and the
@@ -1256,6 +1276,91 @@ export struct ArchiveReaderPage {
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
+
+              Row({ space: 8 }) {
+                Row({ space: 6 }) {
+                  Image($r('app.media.icon_grid_pages'))
+                    .width(15)
+                    .height(15)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor('#EBFFFFFF')
+                  Text(localized('缩略图'))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#EBFFFFFF')
+                    .maxLines(1)
+                }
+                .height(34)
+                .layoutWeight(1)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(17)
+                .backgroundColor('#1FFFFFFF')
+                .accessibilityText(localized('页面缩略图'))
+                .onClick(() => {
+                  this.readerSettingsVisible = false;
+                  this.overviewInitialTab = 0;
+                  this.overviewVisible = true;
+                })
+
+                Row({ space: 6 }) {
+                  Image($r('app.media.icon_toc'))
+                    .width(15)
+                    .height(15)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor('#EBFFFFFF')
+                  Text(this.tocEntries.length > 0 ?
+                    `${localized('目录')} · ${this.tocEntries.length}` :
+                    localized('目录'))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#EBFFFFFF')
+                    .maxLines(1)
+                }
+                .height(34)
+                .layoutWeight(1)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(17)
+                .backgroundColor('#1FFFFFFF')
+                .accessibilityText(localized('章节目录'))
+                .onClick(() => {
+                  this.readerSettingsVisible = false;
+                  this.overviewInitialTab = 1;
+                  this.overviewVisible = true;
+                })
+
+                if (!this.params.offline && this.serverUrl.length > 0) {
+                  Row({ space: 6 }) {
+                    Image(this.memberCategoryIds.length > 0 ?
+                      $r('app.media.icon_bookmark_filled') : $r('app.media.icon_bookmark'))
+                      .width(15)
+                      .height(15)
+                      .renderMode(ImageRenderMode.Template)
+                      .fillColor(this.memberCategoryIds.length > 0 ? '#FFFFC44D' : '#EBFFFFFF')
+                    Text(this.memberCategoryIds.length > 1 ?
+                      `${localized('已收藏')} · ${this.memberCategoryIds.length}` :
+                      (this.memberCategoryIds.length > 0 ? localized('已收藏') : localized('收藏')))
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.memberCategoryIds.length > 0 ? '#FFFFC44D' : '#EBFFFFFF')
+                      .maxLines(1)
+                  }
+                  .height(34)
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .borderRadius(17)
+                  .backgroundColor(this.memberCategoryIds.length > 0 ? '#2EFFC44D' : '#1FFFFFFF')
+                  .accessibilityText(localized('选择收藏夹'))
+                  .onClick(() => {
+                    this.readerSettingsVisible = false;
+                    this.overviewVisible = false;
+                    this.bookmarkPickerVisible = true;
+                  })
+                }
+              }
+              .width('100%')
             }
             .width('100%')
             .constraintSize({ maxWidth: 640 })
@@ -1351,58 +1456,6 @@ export struct ArchiveReaderPage {
               }
               .width('100%')
 
-              if (!this.params.offline && this.serverUrl.length > 0 && this.pages.length > 0) {
-                Divider()
-                  .color('#1FFFFFFF')
-
-                Column({ space: 10 }) {
-                  Text(localized('封面设置'))
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#B8FFFFFF')
-                    .width('100%')
-
-                  if (this.visibleCoverCandidatePages().length === 2) {
-                    Row({ space: 10 }) {
-                      ForEach(this.visibleCoverCandidatePages(), (pageNum: number) => {
-                        Button(this.isUpdatingCover ? localized('正在更新封面…') :
-                          localized(`将第 ${pageNum} 页设为封面`, `Set page ${pageNum} as cover`))
-                          .layoutWeight(1)
-                          .height(42)
-                          .borderRadius(21)
-                          .fontSize(13.5)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(Color.White)
-                          .backgroundColor('#334C8DFF')
-                          .border({ width: 0.5, color: '#554C8DFF' })
-                          .enabled(!this.isUpdatingCover)
-                          .onClick(() => {
-                            this.setPageAsCover(pageNum);
-                          })
-                      }, (pageNum: number) => `set-cover-${pageNum}`)
-                    }
-                    .width('100%')
-                  } else {
-                    Button(this.isUpdatingCover ? localized('正在更新封面…') :
-                      localized(`将第 ${this.pageNumberAt(this.currentPageIndex)} 页设为封面`,
-                        `Set page ${this.pageNumberAt(this.currentPageIndex)} as cover`))
-                      .width('100%')
-                      .height(44)
-                      .borderRadius(22)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Color.White)
-                      .backgroundColor('#334C8DFF')
-                      .border({ width: 0.5, color: '#554C8DFF' })
-                      .enabled(!this.isUpdatingCover)
-                      .onClick(() => {
-                        this.setPageAsCover(this.pageNumberAt(this.currentPageIndex));
-                      })
-                  }
-                }
-                .width('100%')
-              }
-
               Text(localized('仅对当前文档生效，不会修改设置页中的全局默认值'))
                 .fontSize(12)
                 .lineHeight(18)
@@ -1423,6 +1476,48 @@ export struct ArchiveReaderPage {
           .height('100%')
           .position({ x: 0, y: 0 })
           .zIndex(20)
+        }
+
+        if (this.overviewVisible && this.pages.length > 0) {
+          ReaderOverviewSheet({
+            archiveId: this.params.archive.id,
+            serverUrl: this.serverUrl,
+            apiKey: this.apiKey,
+            offline: this.params.offline,
+            pages: this.pages,
+            currentPageNumber: this.pageNumberAt(this.currentPageIndex),
+            initialTabIndex: this.overviewInitialTab,
+            tocEntries: $tocEntries,
+            onJumpToPage: (oneBasedPage: number): void => {
+              this.jumpToOneBasedPage(oneBasedPage);
+            },
+            onClose: (): void => {
+              this.overviewVisible = false;
+            }
+          })
+        }
+
+        if (this.bookmarkPickerVisible && !this.params.offline && this.serverUrl.length > 0) {
+          BookmarkPickerSheet({
+            archiveId: this.params.archive.id,
+            archiveTitle: this.params.archive.title,
+            serverUrl: this.serverUrl,
+            apiKey: this.apiKey,
+            darkSurface: true,
+            initialMemberIds: this.memberCategoryIds,
+            onMembershipChanged: (memberIds: Array<string>): void => {
+              this.memberCategoryIds = memberIds;
+            },
+            onManageCategories: (): void => {
+              this.pathStack.pushPath({
+                name: 'CategoryManage',
+                param: new Object()
+              });
+            },
+            onClose: (): void => {
+              this.bookmarkPickerVisible = false;
+            }
+          })
         }
       }
       .width('100%')
@@ -1546,15 +1641,42 @@ export struct ArchiveReaderPage {
     return [this.pageNumberAt(this.currentPageIndex)];
   }
 
-  private handleQuickSetCover(): void {
+  private async handleQuickSetCover(): Promise<void> {
     const candidates: Array<number> = this.visibleCoverCandidatePages();
     if (candidates.length === 0) {
       return;
     }
     if (candidates.length === 2) {
-      // Two pages are visible side-by-side: open the bottom sheet so the user
-      // can choose which page becomes the cover.
-      this.readerSettingsVisible = true;
+      // Two pages are visible side-by-side: ask which page becomes the cover.
+      try {
+        const result: CoverPageDialogResult = await
+          (this.getUIContext().getPromptAction().showDialog({
+            title: localized('选择设为封面的页面', 'Choose cover page'),
+            message: localized('当前为双页模式，请选择要设为封面的页码。',
+              'Choose which visible page to set as the archive cover.'),
+            buttons: [
+              {
+                text: localized(`第 ${candidates[0]} 页`, `Page ${candidates[0]}`),
+                color: '#FF4C8DFF'
+              },
+              {
+                text: localized(`第 ${candidates[1]} 页`, `Page ${candidates[1]}`),
+                color: '#FF4C8DFF'
+              },
+              {
+                text: localized('取消'),
+                color: '#8C8C8C'
+              }
+            ]
+          }) as Promise<CoverPageDialogResult>);
+        if (result.index === 0) {
+          this.setPageAsCover(candidates[0]);
+        } else if (result.index === 1) {
+          this.setPageAsCover(candidates[1]);
+        }
+      } catch (error) {
+        // Dismissing the dialog leaves the cover unchanged.
+      }
       return;
     }
     this.setPageAsCover(candidates[0]);
@@ -1740,6 +1862,8 @@ export struct ArchiveReaderPage {
         this.spreadEndIndexForPage(initialIndex) : initialIndex;
       this.pageLoadStates.clear();
       this.refreshPreloadedAheadCount();
+      this.tocEntries = this.params.archive.toc.slice();
+      this.loadReaderOnlineExtras();
       AppLog.info('reader',
         `opened ${this.params.archive.id} mode=${this.readerModeIndex} ` +
         `pages=${loadedPages.length} start=${this.currentPageIndex + 1} ` +
@@ -2123,7 +2247,10 @@ export struct ArchiveReaderPage {
     return Math.min(Math.max(value, minimum), maximum);
   }
 
-  private async syncProgress(page: ReaderPage): Promise<void> {
+  private remoteProgressTimer: number = -1;
+  private pendingRemoteProgressPage: number = 0;
+
+  private async syncProgress(page: ReaderPage, immediate: boolean = false): Promise<void> {
     if (this.params.archive.id.length > 0) {
       AppStorage.setOrCreate(
         'lanarkLastUpdatedProgress',
@@ -2144,13 +2271,38 @@ export struct ArchiveReaderPage {
     if (this.serverUrl.length === 0 || this.params.archive.id.length === 0) {
       return;
     }
-    try {
-      const client: LanraragiApiClient =
-        new LanraragiApiClient(this.serverUrl, this.apiKey);
-      await client.updateArchiveProgress(this.params.archive.id, page.pageNumber);
-    } catch (error) {
-      // Reading must remain uninterrupted when optional progress synchronization fails.
+    this.pendingRemoteProgressPage = page.pageNumber;
+    if (immediate) {
+      this.flushRemoteProgressSync();
+      return;
     }
+    if (this.remoteProgressTimer >= 0) {
+      clearTimeout(this.remoteProgressTimer);
+    }
+    this.remoteProgressTimer = setTimeout(() => {
+      this.remoteProgressTimer = -1;
+      this.flushRemoteProgressSync();
+    }, 600);
+  }
+
+  private flushRemoteProgressSync(): void {
+    if (this.remoteProgressTimer >= 0) {
+      clearTimeout(this.remoteProgressTimer);
+      this.remoteProgressTimer = -1;
+    }
+    const pageNumber: number = this.pendingRemoteProgressPage;
+    if (pageNumber <= 0 || this.params.offline ||
+      this.serverUrl.length === 0 || this.params.archive.id.length === 0) {
+      return;
+    }
+    this.pendingRemoteProgressPage = 0;
+    const serverUrl: string = this.serverUrl;
+    const apiKey: string = this.apiKey;
+    const archiveId: string = this.params.archive.id;
+    const client: LanraragiApiClient = new LanraragiApiClient(serverUrl, apiKey);
+    client.updateArchiveProgress(archiveId, pageNumber).catch(() => {
+      // Reading must remain uninterrupted when optional progress synchronization fails.
+    });
   }
 
   private exitReader(): void {
@@ -2158,7 +2310,7 @@ export struct ArchiveReaderPage {
       this.currentPageIndex < this.pages.length) {
       // Update the local library before popping the destination. The callback
       // is synchronous, so the library card is refreshed immediately.
-      this.syncProgress(this.pages[this.currentPageIndex]);
+      this.syncProgress(this.pages[this.currentPageIndex], true);
     }
     this.restoreReaderWindow();
     this.pathStack.pop();
@@ -2218,6 +2370,62 @@ export struct ArchiveReaderPage {
     }
   }
 
+  private onGlobalCategoriesChanged(): void {
+    if (!this.disposed && !this.params.offline && this.serverUrl.length > 0) {
+      this.refreshReaderBookmarkState();
+    }
+  }
+
+  private async loadReaderOnlineExtras(): Promise<void> {
+    if (this.disposed || this.params.offline || this.serverUrl.length === 0 ||
+      this.params.archive.id.length === 0) {
+      return;
+    }
+    try {
+      const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+      try {
+        const meta: ArchiveItem = await client.fetchArchiveMetadata(this.params.archive.id);
+        if (!this.disposed) {
+          this.tocEntries = meta.toc;
+        }
+      } catch (metaError) {
+        // Keep archive snapshot ToC when metadata fetch is unavailable.
+      }
+      await this.refreshReaderBookmarkState();
+    } catch (error) {
+      // Optional online metadata must never interrupt reading.
+    }
+  }
+
+  private async refreshReaderBookmarkState(): Promise<void> {
+    if (this.disposed || this.params.offline || this.serverUrl.length === 0 ||
+      this.params.archive.id.length === 0) {
+      return;
+    }
+    try {
+      const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+      const memberCats: Array<CategoryItem> =
+        await client.fetchArchiveCategories(this.params.archive.id);
+      if (this.disposed) {
+        return;
+      }
+      this.memberCategoryIds = memberCats.map((cat: CategoryItem) => cat.id);
+    } catch (error) {
+      // Keep previous membership state if network check fails.
+    }
+  }
+
+  private jumpToOneBasedPage(oneBasedPage: number): void {
+    if (this.pages.length === 0) {
+      return;
+    }
+    const clampedIndex: number =
+      Math.min(Math.max(Math.floor(oneBasedPage) - 1, 0), this.pages.length - 1);
+    const targetIndex: number = this.readerModeIndex === 1 ?
+      this.spreadEndIndexForPage(clampedIndex) : clampedIndex;
+    this.goToPage(targetIndex, false);
+  }
+
   private currentArchiveSnapshot(): ArchiveItem {
     let latestProgress: number = this.params.offline ?
       Math.max(this.offlineProgress, this.params.archive.progress) :
@@ -2228,8 +2436,11 @@ export struct ArchiveReaderPage {
     }
     const payload: ArchiveIndexPayload = this.params.archive.toPayload();
     payload.progress = latestProgress;
-    if (payload.pagecount <= 0 && this.pages.length > 0) {
+    if (this.pages.length > 0) {
       payload.pagecount = this.pages.length;
+    }
+    if (this.tocEntries.length > 0) {
+      payload.toc = this.tocEntries.map((entry: ArchiveTocEntry) => entry.toPayload());
     }
     return new ArchiveItem(payload);
   }

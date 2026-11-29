@@ -1333,6 +1333,7 @@ export struct SettingsPage {
     this.serverName = profile.name;
     this.serverUrl = profile.serverUrl;
     this.apiKey = profile.apiKey;
+    this.isApiKeyVisible = false;
     this.serverMessageIsError = false;
     this.serverMessage = '';
     this.isServerFormOpen = true;
@@ -1343,6 +1344,7 @@ export struct SettingsPage {
     this.serverName = '';
     this.serverUrl = '';
     this.apiKey = '';
+    this.isApiKeyVisible = false;
     this.serverMessageIsError = false;
     this.serverMessage = '';
     this.isServerFormOpen = true;
@@ -1351,6 +1353,7 @@ export struct SettingsPage {
   /** Collapses the form again without touching what is already saved. */
   private closeServerForm(): void {
     this.isServerFormOpen = false;
+    this.isApiKeyVisible = false;
     this.selectedServerProfileIndex = -1;
     this.serverMessage = '';
   }
@@ -1577,8 +1580,13 @@ export struct SettingsPage {
       return false;
     }
     const profile: ServerProfile = this.serverProfiles[this.selectedServerProfileIndex];
-    return isNameOnlyEdit(profile,
-      LanraragiApiClient.normalizeServerUrl(this.serverUrl), this.apiKey);
+    let normalizedUrl: string = '';
+    try {
+      normalizedUrl = LanraragiApiClient.normalizeServerUrl(this.serverUrl);
+    } catch (error) {
+      return false;
+    }
+    return isNameOnlyEdit(profile, normalizedUrl, this.apiKey);
   }
 
   /**

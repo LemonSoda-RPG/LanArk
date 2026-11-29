@@ -7,11 +7,14 @@ import { OfflineProgressRepository } from '../../data/download/OfflineProgressRe
 import {
   ArchiveIndexPayload,
   ArchiveItem,
+  ArchiveTocEntry,
+  CategoryItem,
   ServerConfig
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, isEnglishSystemLanguage, localized } from '../../common/Localization';
 import { PageTopBar } from '../../common/UiComponents';
 import { AppLog } from '../../data/log/AppLog';
+import { BookmarkPickerSheet } from '../category/BookmarkPickerSheet';
 import { ArchiveCoverView } from '../library/ArchiveCoverView';
 
 function emptyArchive(): ArchiveItem {
@@ -43,6 +46,15 @@ export struct ArchiveInfoPage {
   @State private displayArchive: ArchiveItem = emptyArchive();
   @StorageProp('lanarkLastUpdatedProgress') @Watch('onGlobalProgressUpdated')
   private lastUpdatedProgress: string = '';
+  @StorageProp('lanarkCategoriesChangedToken') @Watch('onCategoriesChanged')
+  private categoriesChangedToken: string = '';
+  @State private staticCategories: Array<CategoryItem> = [];
+  @State private memberCategoryIds: Array<string> = [];
+  @State private bookmarkCategoryId: string = '';
+  @State private isCategoryStateLoading: boolean = false;
+  @State private togglingCategoryId: string = '';
+  @State private bookmarkPickerVisible: boolean = false;
+  @State private tocEntries: Array<ArchiveTocEntry> = [];
   @State private isDeleting: boolean = false;
   @State private deleteError: string = '';
   @State private downloadTask: DownloadTask | undefined = undefined;
@@ -60,8 +72,16 @@ export struct ArchiveInfoPage {
 
   aboutToAppear(): void {
     this.displayArchive = this.archive;
+    this.tocEntries = this.archive.toc.slice();
     this.refreshDownloadState();
+    this.loadCategoryAndTocState();
     DownloadManager.addChangeListener(this.downloadListener);
+  }
+
+  private onCategoriesChanged(): void {
+    if (!this.offline && this.archive.id.length > 0) {
+      this.loadCategoryAndTocState();
+    }
   }
 
   private onGlobalProgressUpdated(): void {
@@ -114,43 +134,332 @@ export struct ArchiveInfoPage {
 
   build() {
     NavDestination() {
-      Column({ space: 6 }) {
-        PageTopBar({
-          title: localized('档案信息'),
-          backAccessibilityText: localized('返回阅读界面'),
-          onBack: (): void => {
-            this.pathStack.pop();
-          }
-        })
-          .padding({ left: 16, right: 16, top: 4 })
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column({ space: 6 }) {
+          PageTopBar({
+            title: localized('档案信息'),
+            backAccessibilityText: localized('返回阅读界面'),
+            onBack: (): void => {
+              this.pathStack.pop();
+            }
+          })
+            .padding({ left: 16, right: 16, top: 4 })
 
-        List({ space: 14 }) {
-          ListItem() {
-            this.archiveSummaryCard()
+          List({ space: 14 }) {
+            ListItem() {
+              this.archiveSummaryCard()
+            }
+            if (!this.offline) {
+              ListItem() {
+                this.categorySection()
+              }
+            }
+            if (this.tocEntries.length > 0) {
+              ListItem() {
+                this.tocPreviewSection()
+              }
+            }
+            ListItem() {
+              this.tagSection()
+            }
+            ListItem() {
+              this.downloadSection()
+            }
+            ListItem() {
+              this.dangerSection()
+            }
           }
-          ListItem() {
-            this.tagSection()
-          }
-          ListItem() {
-            this.downloadSection()
-          }
-          ListItem() {
-            this.dangerSection()
-          }
+          .width('100%')
+          .layoutWeight(1)
+          .edgeEffect(EdgeEffect.Spring)
+          .scrollBar(BarState.Off)
+          .padding({ left: 16, right: 16, top: 4, bottom: 32 })
         }
         .width('100%')
-        .layoutWeight(1)
-        .edgeEffect(EdgeEffect.Spring)
-        .scrollBar(BarState.Off)
-        .padding({ left: 16, right: 16, top: 4, bottom: 32 })
+        .height('100%')
+        .constraintSize({ maxWidth: 820 })
+        .backgroundColor($r('app.color.page_background'))
+
+        if (this.bookmarkPickerVisible && !this.offline) {
+          BookmarkPickerSheet({
+            archiveId: this.archive.id,
+            archiveTitle: this.archive.title,
+            serverUrl: this.coverServerUrl,
+            apiKey: this.coverApiKey,
+            darkSurface: false,
+            initialMemberIds: this.memberCategoryIds,
+            onMembershipChanged: (memberIds: Array<string>): void => {
+              this.memberCategoryIds = memberIds;
+            },
+            onManageCategories: (): void => {
+              this.pathStack.pushPath({
+                name: 'CategoryManage',
+                param: new Object()
+              });
+            },
+            onClose: (): void => {
+              this.bookmarkPickerVisible = false;
+            }
+          })
+        }
       }
       .width('100%')
       .height('100%')
-      .constraintSize({ maxWidth: 820 })
       .backgroundColor($r('app.color.page_background'))
     }
     .hideTitleBar(true)
     .backgroundColor($r('app.color.page_background'))
+  }
+
+  @Builder
+  private categorySection() {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image(this.isBookmarked() ?
+            $r('app.media.icon_bookmark_filled') : $r('app.media.icon_bookmark'))
+            .width(18)
+            .height(18)
+            .renderMode(ImageRenderMode.Template)
+            .fillColor(this.isBookmarked() ?
+              $r('app.color.tag_language_text') : $r('app.color.accent_text'))
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(11)
+        .backgroundColor(this.isBookmarked() ?
+          $r('app.color.tag_language_bg') : $r('app.color.accent_soft'))
+
+        Text(localized('收藏夹'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+          .layoutWeight(1)
+
+        Button(this.isBookmarked() ?
+          (this.memberCategoryIds.length > 1 ?
+            `${localized('已收藏')} · ${this.memberCategoryIds.length}` : localized('已收藏')) :
+          localized('选择收藏夹'))
+          .height(32)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(16)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.isBookmarked() ?
+            $r('app.color.tag_language_text') : $r('app.color.accent_text'))
+          .backgroundColor(this.isBookmarked() ?
+            $r('app.color.tag_language_bg') : $r('app.color.accent_soft'))
+          .onClick(() => {
+            this.bookmarkPickerVisible = true;
+          })
+      }
+      .width('100%')
+
+      if (this.isCategoryStateLoading && this.staticCategories.length === 0) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color($r('app.color.accent'))
+          Text(localized('加载中…'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+        .width('100%')
+        .padding({ top: 4, bottom: 4 })
+      } else if (this.assignedCategories().length === 0) {
+        Text(localized('暂未加入任何收藏夹，点击右上角选择或新建收藏夹。',
+          'Not in any collection yet. Tap the button above to choose or create one.'))
+          .fontSize(13)
+          .lineHeight(19)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+      } else {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(this.assignedCategories(), (category: CategoryItem) => {
+            Row({ space: 5 }) {
+              Text('✓')
+                .fontSize(12)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Color.White)
+                .hitTestBehavior(HitTestMode.None)
+              Text(category.name)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Color.White)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .hitTestBehavior(HitTestMode.None)
+            }
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .margin({ right: 8, bottom: 8 })
+            .borderRadius(99)
+            .backgroundColor($r('app.color.accent'))
+            .onClick(() => {
+              this.bookmarkPickerVisible = true;
+            })
+          }, (category: CategoryItem) => `arc-cat-${category.id}-${category.name}`)
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor($r('app.color.surface'))
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
+  }
+
+  private assignedCategories(): Array<CategoryItem> {
+    return this.staticCategories.filter((cat: CategoryItem) => this.isInCategory(cat.id));
+  }
+
+  @Builder
+  private tocPreviewSection() {
+    Column({ space: 10 }) {
+      Row() {
+        Text(localized('章节目录'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+          .layoutWeight(1)
+        Text(`${this.tocEntries.length} ${localized('项', 'items')}`)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_tertiary'))
+          .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+          .backgroundColor($r('app.color.surface_muted'))
+          .borderRadius(99)
+      }
+      .width('100%')
+
+      Column({ space: 6 }) {
+        ForEach(this.tocEntries, (entry: ArchiveTocEntry) => {
+          Row({ space: 10 }) {
+            Text(`P.${entry.page}`)
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.accent_text'))
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor($r('app.color.accent_soft'))
+              .borderRadius(8)
+              .constraintSize({ minWidth: 46 })
+              .textAlign(TextAlign.Center)
+            Text(entry.name)
+              .fontSize(14)
+              .fontColor($r('app.color.text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ top: 4, bottom: 4 })
+        }, (entry: ArchiveTocEntry) => `info-toc-${entry.page}-${entry.name}`)
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor($r('app.color.surface'))
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
+  }
+
+  private isInCategory(categoryId: string): boolean {
+    return this.memberCategoryIds.indexOf(categoryId) >= 0;
+  }
+
+  private isBookmarked(): boolean {
+    return this.memberCategoryIds.length > 0;
+  }
+
+  private async loadCategoryAndTocState(): Promise<void> {
+    if (this.offline || this.archive.id.length === 0) {
+      return;
+    }
+    this.isCategoryStateLoading = true;
+    try {
+      const config: ServerConfig = await this.repository().load();
+      if (config.serverUrl.length === 0) {
+        return;
+      }
+      const client: LanraragiApiClient = new LanraragiApiClient(config.serverUrl, config.apiKey);
+      const allCategories: Array<CategoryItem> = await client.fetchCategories();
+      this.staticCategories = allCategories.filter((cat: CategoryItem) => cat.isStatic);
+      try {
+        const archiveCats: Array<CategoryItem> =
+          await client.fetchArchiveCategories(this.archive.id);
+        this.memberCategoryIds = archiveCats.map((cat: CategoryItem) => cat.id);
+      } catch (memberError) {
+        this.memberCategoryIds = this.staticCategories
+          .filter((cat: CategoryItem) => cat.containsArchive(this.archive.id))
+          .map((cat: CategoryItem) => cat.id);
+      }
+      try {
+        this.bookmarkCategoryId = await client.fetchBookmarkLink();
+      } catch (bookmarkError) {
+        this.bookmarkCategoryId = '';
+      }
+      try {
+        const freshMeta: ArchiveItem = await client.fetchArchiveMetadata(this.archive.id);
+        this.tocEntries = freshMeta.toc;
+      } catch (metaError) {
+        // Keep existing ToC snapshot if metadata fetch fails.
+      }
+    } catch (error) {
+      // Category card degrades quietly if the server is temporarily unreachable.
+    } finally {
+      this.isCategoryStateLoading = false;
+    }
+  }
+
+  private async toggleArchiveCategory(
+    category: CategoryItem,
+    isBookmarkAction: boolean = false
+  ): Promise<void> {
+    if (this.togglingCategoryId.length > 0 || this.archive.id.length === 0) {
+      return;
+    }
+    this.togglingCategoryId = category.id;
+    try {
+      const config: ServerConfig = await this.repository().load();
+      if (config.serverUrl.length === 0) {
+        return;
+      }
+      const client: LanraragiApiClient = new LanraragiApiClient(config.serverUrl, config.apiKey);
+      const currentlyIn: boolean = this.isInCategory(category.id);
+      if (currentlyIn) {
+        await client.removeArchiveFromCategory(category.id, this.archive.id);
+        this.memberCategoryIds =
+          this.memberCategoryIds.filter((id: string) => id !== category.id);
+        this.showInfoToast(isBookmarkAction ?
+          localized('已移出收藏夹') :
+          localized(`已移出分类“${category.name}”`, `Removed from "${category.name}"`));
+      } else {
+        await client.addArchiveToCategory(category.id, this.archive.id);
+        const next: Array<string> = this.memberCategoryIds.slice();
+        next.push(category.id);
+        this.memberCategoryIds = next;
+        this.showInfoToast(isBookmarkAction ?
+          localized('已加入收藏夹') :
+          localized(`已加入分类“${category.name}”`, `Added to "${category.name}"`));
+      }
+      AppStorage.setOrCreate('lanarkCategoriesChangedToken', `${Date.now()}`);
+    } catch (error) {
+      this.showInfoToast(describeUserFacingError(error, localized('操作失败，请重试')));
+    } finally {
+      this.togglingCategoryId = '';
+    }
+  }
+
+  private showInfoToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (error) {
+      // Toast availability must not interrupt archive actions.
+    }
   }
 
   @Builder

@@ -23,7 +23,8 @@ export const PRIVACY_COVER_KEY: string = 'lanarkPrivacyCover';
 export function privacyCoverForStageEvent(
   event: window.WindowStageEventType): boolean | undefined {
   if (event === window.WindowStageEventType.INACTIVE ||
-    event === window.WindowStageEventType.PAUSED) {
+    event === window.WindowStageEventType.PAUSED ||
+    event === window.WindowStageEventType.HIDDEN) {
     return true;
   }
   if (event === window.WindowStageEventType.ACTIVE ||

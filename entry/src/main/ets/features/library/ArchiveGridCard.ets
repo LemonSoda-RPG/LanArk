@@ -111,6 +111,94 @@ export struct ArchiveCoverProgressBar {
 }
 
 /**
+ * Selection ring and top-left check badge rendered over a cover card while
+ * library batch-selection mode is active. Observes AppStorage directly so
+ * toggling selection never recreates the surrounding LazyForEach cover tile.
+ */
+@Component
+export struct ArchiveSelectionCoverOverlay {
+  archiveId: string = '';
+  @StorageProp('lanarkSelectionMode') private selectionMode: boolean = false;
+  @StorageProp('lanarkSelectedIds') private selectedIds: Array<string> = [];
+
+  private isSelected(): boolean {
+    return this.archiveId.length > 0 && this.selectedIds.indexOf(this.archiveId) >= 0;
+  }
+
+  build() {
+    if (this.selectionMode) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        // Subtle tint + crisp accent ring when selected.
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.isSelected() ? '#334C8DFF' : '#26000000')
+          .border({
+            width: this.isSelected() ? 2.5 : 0,
+            color: $r('app.color.accent')
+          })
+
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.isSelected()) {
+            Text('✓')
+              .fontSize(13)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Color.White)
+          }
+        }
+        .width(24)
+        .height(24)
+        .margin({ left: 8, top: 8 })
+        .borderRadius(12)
+        .backgroundColor(this.isSelected() ? $r('app.color.accent') : '#99121720')
+        .border({
+          width: this.isSelected() ? 0 : 1.5,
+          color: '#E6FFFFFF'
+        })
+        .shadow({ radius: 6, color: '#55000000', offsetX: 0, offsetY: 2 })
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+}
+
+/** Leading circular checkbox used on list-view rows during batch selection. */
+@Component
+export struct ArchiveSelectionCheckCircle {
+  archiveId: string = '';
+  @StorageProp('lanarkSelectionMode') private selectionMode: boolean = false;
+  @StorageProp('lanarkSelectedIds') private selectedIds: Array<string> = [];
+
+  private isSelected(): boolean {
+    return this.archiveId.length > 0 && this.selectedIds.indexOf(this.archiveId) >= 0;
+  }
+
+  build() {
+    if (this.selectionMode) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.isSelected()) {
+          Text('✓')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+        }
+      }
+      .width(24)
+      .height(24)
+      .borderRadius(12)
+      .backgroundColor(this.isSelected() ? $r('app.color.accent') : $r('app.color.surface_muted'))
+      .border({
+        width: this.isSelected() ? 0 : 1.5,
+        color: $r('app.color.card_border')
+      })
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+}
+
+/**
  * One archive as a full-bleed HarmonyOS NEXT cover card.
  *
  * Shared across the library, random and history grids so every screen presents
@@ -127,6 +215,8 @@ export struct ArchiveGridCard {
   apiKey: string = '';
   /** Optional highlight badge shown in the top-left of the cover (e.g. history read time). */
   @Prop badgeLabel: string = '';
+  /** Enables rendering the batch-selection overlay when library multi-select is active. */
+  selectable: boolean = false;
 
   build() {
     Column({ space: 0 }) {
@@ -194,6 +284,10 @@ export struct ArchiveGridCard {
         .alignItems(HorizontalAlign.Start)
         .padding({ bottom: this.archive.progress > 0 && this.archive.pageCount > 0 ? 0 : 7 })
         .hitTestBehavior(HitTestMode.None)
+
+        if (this.selectable) {
+          ArchiveSelectionCoverOverlay({ archiveId: this.archive.id })
+        }
       }
       .width('100%')
       // A fixed portrait ratio keeps every card uniform regardless of column width.

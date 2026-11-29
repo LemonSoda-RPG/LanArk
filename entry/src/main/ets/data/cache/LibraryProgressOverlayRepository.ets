@@ -20,18 +20,36 @@ const READ_KEY: string = 'read_overlay';
  */
 export class LibraryProgressOverlayRepository {
   private readonly context: common.UIAbilityContext;
+  private readonly namespaceSuffix: string;
 
-  constructor(context: common.UIAbilityContext) {
+  constructor(context: common.UIAbilityContext, serverUrl: string = '') {
     this.context = context;
+    this.namespaceSuffix = serverUrl.length > 0 ? `_${this.hash(serverUrl)}` : '';
+  }
+
+  private overlayKey(): string {
+    return `${OVERLAY_KEY}${this.namespaceSuffix}`;
+  }
+
+  private readKey(): string {
+    return `${READ_KEY}${this.namespaceSuffix}`;
+  }
+
+  private hash(value: string): string {
+    let hash: number = 5381;
+    for (let index: number = 0; index < value.length; index += 1) {
+      hash = ((hash * 33) ^ value.charCodeAt(index)) >>> 0;
+    }
+    return hash.toString(16);
   }
 
   async load(): Promise<Record<string, number>> {
-    return this.loadNumberMap(OVERLAY_KEY);
+    return this.loadNumberMap(this.overlayKey());
   }
 
   /** Epoch seconds of the last local read, per archive id. */
   async loadReadTimes(): Promise<Record<string, number>> {
-    return this.loadNumberMap(READ_KEY);
+    return this.loadNumberMap(this.readKey());
   }
 
   private async loadNumberMap(key: string): Promise<Record<string, number>> {
@@ -54,8 +72,8 @@ export class LibraryProgressOverlayRepository {
       const store: preferences.Preferences =
         await preferences.getPreferences(this.context, PREFERENCES_NAME);
       // Both maps describe the same page turn, so they share one flush.
-      await store.put(OVERLAY_KEY, JSON.stringify(overlay));
-      await store.put(READ_KEY, JSON.stringify(readTimes));
+      await store.put(this.overlayKey(), JSON.stringify(overlay));
+      await store.put(this.readKey(), JSON.stringify(readTimes));
       await store.flush();
     } catch (error) {
       // Local progress is best-effort and must never interrupt reading.
@@ -66,8 +84,8 @@ export class LibraryProgressOverlayRepository {
     try {
       const store: preferences.Preferences =
         await preferences.getPreferences(this.context, PREFERENCES_NAME);
-      await store.delete(OVERLAY_KEY);
-      await store.delete(READ_KEY);
+      await store.delete(this.overlayKey());
+      await store.delete(this.readKey());
       await store.flush();
     } catch (error) {
       // Best-effort: a stale overlay is merged again on the next full refresh.

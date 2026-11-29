@@ -112,6 +112,14 @@ export class ImageDiskCache {
     this.writeFileIfMissing(this.pagePath(archiveId, pageNumber), data);
   }
 
+  readPageThumbnail(archiveId: string, pageNumber: number): ArrayBuffer | undefined {
+    return this.readFile(this.pageThumbnailPath(archiveId, pageNumber));
+  }
+
+  writePageThumbnail(archiveId: string, pageNumber: number, data: ArrayBuffer): void {
+    this.writeFileIfMissing(this.pageThumbnailPath(archiveId, pageNumber), data);
+  }
+
   /**
    * Sums the cache contents without blocking the UI thread.
    *
@@ -322,6 +330,10 @@ export class ImageDiskCache {
     return `${this.readerArchivePath(archiveId)}/${pageNumber}.image`;
   }
 
+  private pageThumbnailPath(archiveId: string, pageNumber: number): string {
+    return `${this.readerArchivePath(archiveId)}/thumb-${pageNumber}.image`;
+  }
+
   private readFile(path: string): ArrayBuffer | undefined {
     try {
       if (!fs.accessSync(path)) {
@@ -463,7 +475,7 @@ export class ImageDiskCache {
       try {
         const stat: fs.Stat = await fs.stat(childPath);
         if (stat.isDirectory()) {
-          if (this.isNewerSessionFolder(name, sessions)) {
+          if (this.isNewerSessionFolder(name, startedAtMs, sessions)) {
             // An archive folder of a later session than this walk belongs to;
             // its pages are in use right now.
             continue;
@@ -509,7 +521,11 @@ export class ImageDiskCache {
    * session suffix are recorded on first sight, so they are treated as the
    * walk's own and cleaned normally.
    */
-  private isNewerSessionFolder(name: string, sessions: Map<string, number>): boolean {
+  private isNewerSessionFolder(
+    name: string,
+    startedAtMs: number,
+    sessions: Map<string, number>
+  ): boolean {
     const marker: number = name.lastIndexOf(SESSION_SUFFIX_MARKER);
     if (marker < 0) {
       return false;
@@ -522,9 +538,13 @@ export class ImageDiskCache {
     if (Number.isNaN(sessionNumber)) {
       return false;
     }
-    const seen: number | undefined = sessions.get(name);
+    if (startedAtMs > 0 && sessionNumber >= startedAtMs) {
+      return true;
+    }
+    const archiveBase: string = name.substring(0, marker);
+    const seen: number | undefined = sessions.get(archiveBase);
     if (seen === undefined) {
-      sessions.set(name, sessionNumber);
+      sessions.set(archiveBase, sessionNumber);
       return false;
     }
     return sessionNumber > seen;

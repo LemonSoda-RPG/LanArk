@@ -150,11 +150,7 @@ export function buildDownsamplePlan(
   // Already at target size (or within tiny threshold): decode natively with zero scale passes.
   if (srcW <= dstW * SKIP_RESAMPLE_RATIO && srcH <= dstH * SKIP_RESAMPLE_RATIO &&
     srcW <= MAX_READER_STRIP_HEIGHT && srcH <= MAX_READER_STRIP_HEIGHT) {
-    // Only skip if we are not violating an explicit smaller target like cover bounds
-    // when source is already close to target.
-    if (srcW === dstW && srcH === dstH) {
-      return new DownsamplePlan(srcW, srcH, undefined, srcW, srcH, [], canPromoteForZoom);
-    }
+    return new DownsamplePlan(srcW, srcH, undefined, srcW, srcH, [], canPromoteForZoom);
   }
 
   let preDecodeSize: ImageDimensions | undefined = undefined;

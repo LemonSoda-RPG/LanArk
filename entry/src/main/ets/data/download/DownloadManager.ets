@@ -5,11 +5,15 @@ import { OfflineArchiveCache } from '../cache/OfflineArchiveCache';
 import { LanraragiApiClient } from '../network/LanraragiApiClient';
 import {
   ArchiveItem,
+  ArchivePagesResult,
   ReaderPage,
   ServerConfig
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, localized } from '../../common/Localization';
 import { AppLog } from '../log/AppLog';
+
+const DOWNLOAD_EXTRACT_RETRY_LIMIT: number = 40;
+const DOWNLOAD_EXTRACT_RETRY_DELAY_MS: number = 750;
 
 export type DownloadTaskStatus = 'queued' | 'downloading' | 'completed' | 'failed';
 
@@ -25,6 +29,9 @@ export class DownloadTask {
   cancelled: boolean = false;
   // Resolves when the worker has finished, so a delete can wait for it.
   settled: Promise<void> | undefined = undefined;
+  // Saved so the user can retry a failed task from the download manager page.
+  sourceArchive: ArchiveItem | undefined = undefined;
+  sourceConfig: ServerConfig | undefined = undefined;
 
   constructor(
     archiveId: string,
@@ -135,11 +142,14 @@ export class DownloadManager {
     }
 
     const task: DownloadTask = existing ?? new DownloadTask(archive.id, archive.title);
+    task.cancelled = false;
     task.status = 'queued';
     task.errorMessage = '';
     task.completedPages = 0;
     task.totalPages = archive.pageCount;
     task.updatedAt = Date.now();
+    task.sourceArchive = archive;
+    task.sourceConfig = config;
     if (existing === undefined) {
       DownloadManager.tasks.push(task);
     }
@@ -148,9 +158,23 @@ export class DownloadManager {
     // stop before the caller deletes the files it is still writing.
     task.settled = DownloadManager.run(context, config, archive, task)
       .catch((error: Object) => {
-        DownloadManager.fail(task, error);
+        if (!task.cancelled) {
+          DownloadManager.fail(task, error);
+        }
       });
     DownloadManager.notifyChanged();
+  }
+
+  /** Retries a failed download task using its saved archive and server config. */
+  static retry(context: common.UIAbilityContext, archiveId: string): boolean {
+    const task: DownloadTask | undefined = DownloadManager.tasks.find((item: DownloadTask) => {
+      return item.archiveId === archiveId;
+    });
+    if (task === undefined || task.sourceArchive === undefined || task.sourceConfig === undefined) {
+      return false;
+    }
+    DownloadManager.start(context, task.sourceConfig, task.sourceArchive);
+    return true;
   }
 
   /**
@@ -228,12 +252,17 @@ export class DownloadManager {
     const client: LanraragiApiClient =
       new LanraragiApiClient(config.serverUrl, config.apiKey);
     await DownloadManager.cacheCover(client, imageCache, archive.id);
-    const pages: Array<ReaderPage> = await client.fetchArchivePages(archive.id);
+    const pages: Array<ReaderPage> =
+      await DownloadManager.fetchArchivePagesWithPolling(client, archive.id, task);
+    if (task.cancelled) {
+      return;
+    }
     if (pages.length === 0) {
       throw new Error(localized('离线档案页面列表为空'));
     }
     task.totalPages = pages.length;
     task.completedPages = cache.countDownloadedPages(archive.id, pages);
+    DownloadManager.notifyChanged();
     for (let index = 0; index < pages.length; index += 1) {
       if (task.cancelled) {
         // Removed while running. Stop before the manifest is committed, so the
@@ -241,7 +270,7 @@ export class DownloadManager {
         return;
       }
       const page: ReaderPage = pages[index];
-      if (cache.readPage(archive.id, page.pageNumber) === undefined) {
+      if (!cache.hasReadablePage(archive.id, page.pageNumber)) {
         const data: ArrayBuffer | undefined = await client.fetchArchivePage(page, archive.id);
         // The flag is re-read after every await: this page's fetch can be where
         // a delete happened, and writing now would recreate files the caller has
@@ -272,6 +301,33 @@ export class DownloadManager {
     task.errorMessage = '';
     task.updatedAt = Date.now();
     DownloadManager.notifyChanged();
+  }
+
+  private static async fetchArchivePagesWithPolling(
+    client: LanraragiApiClient,
+    archiveId: string,
+    task: DownloadTask
+  ): Promise<Array<ReaderPage>> {
+    let attempts: number = 0;
+    while (true) {
+      if (task.cancelled) {
+        return [];
+      }
+      const result: ArchivePagesResult = await client.fetchArchivePagesResult(archiveId);
+      if (task.cancelled) {
+        return [];
+      }
+      if (result.pages.length > 0 || !result.isPreparing) {
+        return result.pages;
+      }
+      attempts += 1;
+      if (attempts > DOWNLOAD_EXTRACT_RETRY_LIMIT) {
+        throw new Error(localized('服务器仍在解压该档案，请稍后重试'));
+      }
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(() => resolve(), DOWNLOAD_EXTRACT_RETRY_DELAY_MS);
+      });
+    }
   }
 
   private static async cacheCover(

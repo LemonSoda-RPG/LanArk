@@ -325,11 +325,11 @@ export class AppLog {
   private static mirrorToSystemLog(level: LogLevel, line: string): void {
     try {
       if (level === 'E') {
-        hilog.error(DOMAIN, HILOG_TAG, '%{public}s', line);
+        hilog.error(DOMAIN, HILOG_TAG, '%{private}s', line);
       } else if (level === 'W') {
-        hilog.warn(DOMAIN, HILOG_TAG, '%{public}s', line);
+        hilog.warn(DOMAIN, HILOG_TAG, '%{private}s', line);
       } else {
-        hilog.info(DOMAIN, HILOG_TAG, '%{public}s', line);
+        hilog.info(DOMAIN, HILOG_TAG, '%{private}s', line);
       }
     } catch (error) {
       // hilog is optional; the file copy is the one that matters.
@@ -409,12 +409,12 @@ export class AppLog {
       '(https?)://[^\\s/?#]+',
       // A bare authority, as `redact(server)` produces when no scheme is present.
       '(?<![\\w./-])[a-zA-Z0-9][a-zA-Z0-9.-]*:\\d{2,5}(?=[/\\s]|$)',
-      'Bearer [A-Za-z0-9+/=]+',
-      'api_key=[^&\\s]+'
+      'Bearer\\s+[A-Za-z0-9+/=._-]+',
+      '(?:api_key|key)=[^&\\s]+'
     ];
     for (const pattern of patterns) {
       try {
-        result = result.replace(new RegExp(pattern, 'g'), AppLog.replacementFor(pattern));
+        result = result.replace(new RegExp(pattern, 'gi'), AppLog.replacementFor(pattern));
       } catch (error) {
         // A pattern that cannot compile leaves the message as it was.
       }
@@ -431,7 +431,7 @@ export class AppLog {
       return 'Bearer ***';
     }
     if (pattern.indexOf('api_key') >= 0) {
-      return 'api_key=***';
+      return 'key=***';
     }
     return '[server]';
   }

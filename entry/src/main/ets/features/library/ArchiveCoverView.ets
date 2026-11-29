@@ -41,6 +41,8 @@ export struct ArchiveCoverView {
   // Set when the component is destroyed. A cover decode that is still awaiting
   // when that happens would otherwise assign `cover` after the only release ran.
   private destroyed: boolean = false;
+  private coverGeneration: number = 0;
+  private pendingReload: boolean = false;
 
   aboutToAppear(): void {
     this.loadCover();
@@ -51,7 +53,12 @@ export struct ArchiveCoverView {
       !this.lastUpdatedCoverId.startsWith(`${this.archiveId}:`)) {
       return;
     }
+    this.coverGeneration += 1;
     this.releaseCover();
+    if (this.isLoading) {
+      this.pendingReload = true;
+      return;
+    }
     this.loadCover();
   }
 
@@ -133,6 +140,7 @@ export struct ArchiveCoverView {
     if (this.isLoading || this.archiveId.length === 0 || this.serverUrl.length === 0) {
       return;
     }
+    const generation: number = this.coverGeneration;
     this.isLoading = true;
     try {
       const context: common.UIAbilityContext =
@@ -146,7 +154,7 @@ export struct ArchiveCoverView {
         buffer = await client.fetchArchiveThumbnail(this.archiveId);
         shouldCache = buffer !== undefined;
       }
-      if (buffer === undefined) {
+      if (buffer === undefined || this.destroyed || generation !== this.coverGeneration) {
         return;
       }
       const source: image.ImageSource = image.createImageSource(buffer);
@@ -154,11 +162,15 @@ export struct ArchiveCoverView {
         let decoded: image.PixelMap | undefined = undefined;
         if (shouldCache) {
           const info: image.ImageInfo = await source.getImageInfo();
-          if (this.destroyed) {
+          if (this.destroyed || generation !== this.coverGeneration) {
             return;
           }
           const result: DecodedImageResult | undefined =
-            await ImageDownsampler.decodeCover(source, info, (): boolean => this.destroyed);
+            await ImageDownsampler.decodeCover(
+              source,
+              info,
+              (): boolean => this.destroyed || generation !== this.coverGeneration
+            );
           if (result === undefined) {
             return;
           }
@@ -166,9 +178,7 @@ export struct ArchiveCoverView {
         } else {
           decoded = await source.createPixelMap();
         }
-        if (this.destroyed) {
-          // aboutToBeDeleted already ran, so this decode holds the only
-          // reference left; releasing here is the last chance to free it.
+        if (this.destroyed || generation !== this.coverGeneration) {
           decoded.release().catch(() => {});
           return;
         }
@@ -178,15 +188,18 @@ export struct ArchiveCoverView {
         if (shouldCache) {
           await cache.writeCover(this.archiveId, decoded);
         }
-        if (this.destroyed) {
-          // Destroyed during the encode; the cache is written, so only the
-          // decode result is left to drop.
+        if (this.destroyed || generation !== this.coverGeneration) {
           decoded.release().catch(() => {});
           return;
         }
         // Measured on the decoded cover, so the cached path is measured too —
         // it never reads the ImageInfo that the encoding path needed.
         await this.measureCover(decoded);
+        if (this.destroyed || generation !== this.coverGeneration) {
+          decoded.release().catch(() => {});
+          return;
+        }
+        this.releaseCover();
         this.cover = decoded;
       } finally {
         await source.release();
@@ -195,6 +208,10 @@ export struct ArchiveCoverView {
       // The extension placeholder remains available when a cover cannot be loaded.
     } finally {
       this.isLoading = false;
+      if (this.pendingReload && !this.destroyed) {
+        this.pendingReload = false;
+        this.loadCover();
+      }
     }
   }
 }

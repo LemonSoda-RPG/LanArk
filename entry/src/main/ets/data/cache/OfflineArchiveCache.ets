@@ -72,6 +72,10 @@ export class OfflineArchiveCache {
     return this.readFile(this.pagePath(archiveId, pageNumber));
   }
 
+  hasReadablePage(archiveId: string, pageNumber: number): boolean {
+    return this.isReadablePage(this.pagePath(archiveId, pageNumber));
+  }
+
   writePage(archiveId: string, pageNumber: number, data: ArrayBuffer): void {
     if (data.byteLength <= 0) {
       return;
@@ -326,7 +330,7 @@ export class OfflineArchiveCache {
       } finally {
         fs.closeSync(file);
       }
-      if (this.exists(path)) {
+      if (this.isReadablePage(path)) {
         fs.unlinkSync(temporaryPath);
       } else {
         fs.renameSync(temporaryPath, path);
@@ -340,6 +344,7 @@ export class OfflineArchiveCache {
           // Best-effort cleanup.
         }
       }
+      throw new Error(localized('离线页面写入失败，请检查存储空间', 'Failed to write offline page; check storage space'));
     }
   }
 
@@ -379,6 +384,7 @@ export class OfflineArchiveCache {
           // Best-effort cleanup.
         }
       }
+      throw new Error(localized('离线清单写入失败，请检查存储空间', 'Failed to write offline manifest; check storage space'));
     }
   }
 
