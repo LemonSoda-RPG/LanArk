@@ -23,15 +23,14 @@ import {
   ServerConfig
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, localized } from '../../common/Localization';
+import { SegmentedSelector } from '../../common/UiComponents';
+import { ImageDimensions } from '../../data/image/DownsamplePlanner';
+import { DecodedImageResult, ImageDownsampler } from '../../data/image/ImageDownsampler';
 import { AppLog } from '../../data/log/AppLog';
 
-// Keep the decoded page at a useful reading resolution instead of decoding an
-// arbitrarily large source image and asking the renderer to shrink it later.
-// These limits mirror LANreader's ImageService policy and leave enough detail
-// for page zoom while avoiding the worst aliasing/memory cases.
-const MAX_READER_DECODE_LONG_EDGE: number = 4096;
-const MAX_READER_DECODE_BYTES: number = 64 * 1024 * 1024;
-const RGBA_BYTES_PER_PIXEL: number = 4;
+// Zoom threshold that triggers promoting a display-fit decoded page to full
+// high-detail resolution from local disk cache without re-downloading.
+const READER_HIGH_RES_PROMOTE_SCALE: number = 1.35;
 
 // Every paged image is wrapped in a zoomable Scroll, and Scroll only supports
 // pinch zoom while scrollable is ScrollDirection.FREE. ArkUI arbitrates nested
@@ -118,24 +117,6 @@ function formatBytes(bytes: number): string {  if (!Number.isFinite(bytes) || by
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function readerDecodeSize(info: image.ImageInfo): image.Size | undefined {
-  const sourceWidth: number = Math.max(Math.floor(info.size.width), 1);
-  const sourceHeight: number = Math.max(Math.floor(info.size.height), 1);
-  const sourceLongEdge: number = Math.max(sourceWidth, sourceHeight);
-  const sourceBytes: number = sourceWidth * sourceHeight * RGBA_BYTES_PER_PIXEL;
-  const edgeScale: number = MAX_READER_DECODE_LONG_EDGE / sourceLongEdge;
-  const byteScale: number = Math.sqrt(MAX_READER_DECODE_BYTES / sourceBytes);
-  const scale: number = Math.min(1, edgeScale, byteScale);
-
-  if (scale >= 1) {
-    return undefined;
-  }
-  return {
-    width: Math.max(Math.floor(sourceWidth * scale), 1),
-    height: Math.max(Math.floor(sourceHeight * scale), 1)
-  };
 }
 
 function emptyArchive(): ArchiveItem {
@@ -281,6 +262,11 @@ struct ReaderImageView {
   // Pending preload delay, or -1. Cleared with the component so a page that is
   // scrolled away never starts a download it no longer needs.
   private preloadTimer: number = -1;
+  // Tracks whether pinching to zoom can promote this page to higher native
+  // detail from the local disk cache.
+  private canPromoteForZoom: boolean = false;
+  private isPromotingHighRes: boolean = false;
+  private highResPromoted: boolean = false;
 
   aboutToAppear(): void {
     this.scheduleLoad();
@@ -358,6 +344,10 @@ struct ReaderImageView {
         .onDidZoom((scale: number) => {
           this.zoomScale = scale;
           this.onZoomChanged(scale);
+          if (scale >= READER_HIGH_RES_PROMOTE_SCALE &&
+            this.canPromoteForZoom && !this.highResPromoted && !this.isPromotingHighRes) {
+            this.promoteToHighRes();
+          }
         })
         .onAreaChange((oldValue: Area, newValue: Area) => {
           if (typeof newValue.width === 'number' && newValue.width > 0) {
@@ -401,34 +391,49 @@ struct ReaderImageView {
       } else if (this.isLoading) {
         Column({ space: 12 }) {
           LoadingProgress()
-            .width(42)
-            .height(42)
-            .color(Color.White)
+            .width(38)
+            .height(38)
+            .color('#FF4C8DFF')
           Text(localized(`正在加载第 ${this.page.pageNumber} 页`,
             `Loading page ${this.page.pageNumber}`))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(14)
-            .fontColor('#D9FFFFFF')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#EBFFFFFF')
           // A cached page reports a byte count too, so the decode phase of a
           // large page shows a readout instead of only a spinner.
           if (this.progressReceived > 0) {
             this.percentProgress()
           }
         }
+        .padding({ left: 22, right: 22, top: 18, bottom: 18 })
+        .backgroundColor('#B3111620')
+        .borderRadius(20)
+        .border({ width: 0.5, color: '#24FFFFFF' })
       } else {
-        Column({ space: 12 }) {
+        Column({ space: 14 }) {
           Text(this.errorMessage.length > 0 ? this.errorMessage : localized('页面加载失败'))
             .copyOption(CopyOptions.LocalDevice)
-            .fontSize(15)
-            .fontColor(Color.White)
+            .fontSize(14)
+            .lineHeight(20)
+            .fontColor('#EBFFFFFF')
             .textAlign(TextAlign.Center)
           Button(localized('重试'))
-            .height(44)
+            .height(40)
+            .padding({ left: 24, right: 24 })
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+            .backgroundColor('#FF4C8DFF')
+            .borderRadius(20)
             .onClick(() => {
               this.loadImage();
             })
         }
-        .padding(24)
+        .padding({ left: 24, right: 24, top: 20, bottom: 20 })
+        .constraintSize({ maxWidth: 280 })
+        .backgroundColor('#B3111620')
+        .borderRadius(20)
+        .border({ width: 0.5, color: '#24FFFFFF' })
       }
     }
     .width('100%')
@@ -586,25 +591,34 @@ struct ReaderImageView {
         AppLog.detail('reader',
           `page ${this.page.pageNumber} "${this.page.path}" ${buffer.byteLength} bytes ` +
           `format=${describeImageFormat(buffer)} ${imageInfo.size.width}x${imageInfo.size.height}`);
-        const decodeSize: image.Size | undefined = readerDecodeSize(imageInfo);
-        let decoded: image.PixelMap | undefined = undefined;
-        if (decodeSize === undefined) {
-          decoded = await source.createPixelMap();
-        } else {
-          decoded = await source.createPixelMap({
-            desiredSize: decodeSize
-          });
-        }
+        const viewportPx: ImageDimensions | undefined = this.resolveViewportPixels();
+        const decodedResult: DecodedImageResult | undefined =
+          await ImageDownsampler.decodeReaderPage(
+            source,
+            imageInfo,
+            viewportPx !== undefined ? viewportPx.width : 0,
+            viewportPx !== undefined ? viewportPx.height : 0,
+            this.continuous,
+            this.doublePage,
+            false,
+            (): boolean => this.destroyed
+          );
         if (shouldCache) {
           cache.writePage(this.archiveId, this.page.pageNumber, buffer);
         }
-        if (this.destroyed) {
-          // The page was scrolled away or left while decoding, so this decode
-          // holds the only reference and must be released here.
-          decoded.release().catch(() => {});
+        if (decodedResult === undefined || this.destroyed) {
+          if (decodedResult !== undefined) {
+            decodedResult.pixelMap.release().catch(() => {});
+          }
           return;
         }
-        this.pixelMap = decoded;
+        AppLog.detail('reader',
+          `page ${this.page.pageNumber} decoded ${decodedResult.plan.sourceWidth}x${decodedResult.plan.sourceHeight}` +
+          ` -> ${decodedResult.plan.targetWidth}x${decodedResult.plan.targetHeight}` +
+          ` (steps=${decodedResult.plan.steps.length}, promote=${decodedResult.plan.canPromoteForZoom})`);
+        this.canPromoteForZoom = decodedResult.plan.canPromoteForZoom;
+        this.highResPromoted = !decodedResult.plan.canPromoteForZoom;
+        this.pixelMap = decodedResult.pixelMap;
         this.reportLoadState(ReaderPageLoadState.Loaded);
       } finally {
         await source.release();
@@ -624,6 +638,97 @@ struct ReaderImageView {
       // this component's own flag, and leaving it set would block a retry if the
       // same instance is ever reused.
       this.isLoading = false;
+    }
+  }
+
+  /**
+   * Resolves the physical pixel dimensions of the reader viewport.
+   *
+   * Falls back to the default display's physical pixels when `onAreaChange` has
+   * not reported the component's own box yet (typical during the first
+   * `aboutToAppear` decode).
+   */
+  private resolveViewportPixels(): ImageDimensions | undefined {
+    if (this.viewportWidth > 1 && this.viewportHeight > 1) {
+      try {
+        const uiContext: UIContext = this.getUIContext();
+        const widthPx: number = uiContext.vp2px(this.viewportWidth);
+        const heightPx: number = uiContext.vp2px(this.viewportHeight);
+        if (widthPx > 0 && heightPx > 0) {
+          return new ImageDimensions(widthPx, heightPx);
+        }
+      } catch (error) {
+        // Fall through to display metrics.
+      }
+    }
+    return ImageDownsampler.defaultDisplayPixels();
+  }
+
+  /**
+   * Seamlessly upgrades a display-fit page to full-detail resolution when the
+   * user pinches to zoom, reading directly from the local disk cache.
+   */
+  private async promoteToHighRes(): Promise<void> {
+    if (this.destroyed || this.isPromotingHighRes || this.highResPromoted || !this.canPromoteForZoom) {
+      return;
+    }
+    this.isPromotingHighRes = true;
+    try {
+      const context: common.UIAbilityContext =
+        this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const offlineCache: OfflineArchiveCache =
+        new OfflineArchiveCache(context, this.serverUrl);
+      let buffer: ArrayBuffer | undefined = offlineCache.readPage(
+        this.archiveId,
+        this.page.pageNumber
+      );
+      if (buffer === undefined) {
+        const cache: ImageDiskCache = new ImageDiskCache(context, this.serverUrl);
+        buffer = cache.readPage(this.archiveId, this.page.pageNumber);
+      }
+      if (buffer === undefined || this.destroyed) {
+        return;
+      }
+      const source: image.ImageSource = image.createImageSource(buffer);
+      try {
+        const imageInfo: image.ImageInfo = await source.getImageInfo();
+        if (this.destroyed) {
+          return;
+        }
+        const promoted: DecodedImageResult | undefined =
+          await ImageDownsampler.decodeReaderPage(
+            source,
+            imageInfo,
+            0,
+            0,
+            this.continuous,
+            this.doublePage,
+            true,
+            (): boolean => this.destroyed
+          );
+        if (promoted === undefined || this.destroyed) {
+          if (promoted !== undefined) {
+            promoted.pixelMap.release().catch(() => {});
+          }
+          return;
+        }
+        const previous: image.PixelMap | undefined = this.pixelMap;
+        this.pixelMap = promoted.pixelMap;
+        this.highResPromoted = true;
+        this.canPromoteForZoom = false;
+        if (previous !== undefined) {
+          previous.release().catch(() => {});
+        }
+        AppLog.detail('reader',
+          `page ${this.page.pageNumber} promoted for zoom -> ` +
+          `${promoted.plan.targetWidth}x${promoted.plan.targetHeight} (steps=${promoted.plan.steps.length})`);
+      } finally {
+        await source.release();
+      }
+    } catch (error) {
+      // Keep the display-tier PixelMap on screen if zoom promotion fails.
+    } finally {
+      this.isPromotingHighRes = false;
     }
   }
 
@@ -688,6 +793,7 @@ export struct ArchiveReaderPage {
   @State private apiKey: string = '';
   @State private controlsVisible: boolean = false;
   @State private readerSettingsVisible: boolean = false;
+  @State private isUpdatingCover: boolean = false;
   @State private readDirectionIndex: number = 0;
   @State private readerModeIndex: number = 0;
   @State private doublePageOffset: number = 0;
@@ -973,96 +1079,151 @@ export struct ArchiveReaderPage {
         }
 
         if (this.controlsVisible) {
-          Row() {
-            Button() {
-              Image($r('app.media.icon_chevron_left'))
-                .width(24)
-                .height(24)
-                .renderMode(ImageRenderMode.Template)
-                .fillColor(Color.White)
-            }
-              .width(44)
-              .height(44)
-              .backgroundColor('#99000000')
+          // Floating top frosted-glass header with title and quick actions.
+          Stack({ alignContent: Alignment.Top }) {
+            Row({ space: 10 }) {
+              Button({ type: ButtonType.Circle }) {
+                Image($r('app.media.icon_chevron_left'))
+                  .width(21)
+                  .height(21)
+                  .renderMode(ImageRenderMode.Template)
+                  .fillColor(Color.White)
+              }
+              .width(38)
+              .height(38)
+              .backgroundColor('#24FFFFFF')
               .accessibilityText(localized('返回档案库'))
               .onClick(() => {
                 this.exitReader();
               })
 
-            Blank()
-
-            if (this.readerModeIndex === 1) {
-              Button(this.doublePageOffset === 0 ? '1+2' : '2+3')
-                .height(40)
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
+              Text(this.params.archive.title)
+                .fontSize(14.5)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(Color.White)
-                .backgroundColor('#99000000')
-                .accessibilityText(this.doublePageOffset === 0 ?
-                  localized('当前从第一页开始双页配对，点击改为第二页开始', 'Currently pairing from page 1; tap to start from page 2') :
-                  localized('当前从第二页开始双页配对，点击改为第一页开始', 'Currently pairing from page 2; tap to start from page 1'))
-                .onClick(() => {
-                  this.toggleDoublePageOffset();
-                })
-            } else if (this.readerModeIndex === 2 &&
-              Math.abs(this.waterfallScale - 1) > 0.01) {
-              Button(`${Math.round(this.waterfallScale * 100)}%`)
-                .height(40)
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Color.White)
-                .backgroundColor('#99000000')
-                .accessibilityText(localized('重置瀑布页面宽度'))
-                .onClick(() => {
-                  this.waterfallScale = 1;
-                })
-            }
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
 
-            Button() {
-              Image($r('app.media.icon_info'))
-                .width(23)
-                .height(23)
-                .renderMode(ImageRenderMode.Template)
-                .fillColor(Color.White)
-            }
-              .width(44)
-              .height(44)
-              .backgroundColor('#99000000')
+              if (this.readerModeIndex === 1) {
+                Button(this.doublePageOffset === 0 ? '1+2' : '2+3')
+                  .height(34)
+                  .padding({ left: 11, right: 11 })
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Color.White)
+                  .backgroundColor('#33FFFFFF')
+                  .borderRadius(17)
+                  .accessibilityText(this.doublePageOffset === 0 ?
+                    localized('当前从第一页开始双页配对，点击改为第二页开始', 'Currently pairing from page 1; tap to start from page 2') :
+                    localized('当前从第二页开始双页配对，点击改为第一页开始', 'Currently pairing from page 2; tap to start from page 1'))
+                  .onClick(() => {
+                    this.toggleDoublePageOffset();
+                  })
+              } else if (this.readerModeIndex === 2 &&
+                Math.abs(this.waterfallScale - 1) > 0.01) {
+                Button(`${Math.round(this.waterfallScale * 100)}%`)
+                  .height(34)
+                  .padding({ left: 11, right: 11 })
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Color.White)
+                  .backgroundColor('#33FFFFFF')
+                  .borderRadius(17)
+                  .accessibilityText(localized('重置瀑布页面宽度'))
+                  .onClick(() => {
+                    this.waterfallScale = 1;
+                  })
+              }
+
+              Button({ type: ButtonType.Circle }) {
+                Image($r('app.media.icon_info'))
+                  .width(20)
+                  .height(20)
+                  .renderMode(ImageRenderMode.Template)
+                  .fillColor(Color.White)
+              }
+              .width(38)
+              .height(38)
+              .backgroundColor('#24FFFFFF')
               .accessibilityText(localized('查看档案标签和操作'))
               .onClick(() => {
                 this.openArchiveInfo();
               })
 
-            Button() {
-              Image($r('app.media.icon_settings'))
-                .width(23)
-                .height(23)
-                .renderMode(ImageRenderMode.Template)
-                .fillColor(Color.White)
-            }
-              .width(44)
-              .height(44)
-              .backgroundColor('#99000000')
+              Button({ type: ButtonType.Circle }) {
+                Image($r('app.media.icon_settings'))
+                  .width(20)
+                  .height(20)
+                  .renderMode(ImageRenderMode.Template)
+                  .fillColor(Color.White)
+              }
+              .width(38)
+              .height(38)
+              .backgroundColor('#24FFFFFF')
               .accessibilityText(localized('当前文档阅读设置'))
               .onClick(() => {
                 this.readerSettingsVisible = true;
               })
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: 680 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor('#CC111620')
+            .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
+            .borderRadius(28)
+            .border({ width: 0.5, color: '#29FFFFFF' })
+            .shadow({ radius: 22, color: '#80000000', offsetX: 0, offsetY: 6 })
+            .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
           }
           .width('100%')
-          .padding({ left: 10, right: 10 })
-          .position({ x: 0, y: 10 })
+          .height('100%')
+          .padding({ left: 12, right: 12, top: 12 })
+          .hitTestBehavior(HitTestMode.Transparent)
 
+          // Floating bottom frosted-glass scrubber dock.
           Stack({ alignContent: Alignment.Bottom }) {
             Column({ space: 10 }) {
-              this.preloadedAheadRow()
+              Row({ space: 8 }) {
+                this.preloadedAheadRow()
 
-              Row({ space: 12 }) {
-                Text(this.readerProgressLabel())
-                  .copyOption(CopyOptions.LocalDevice)
-                  .fontSize(14)
+                if (!this.params.offline && this.serverUrl.length > 0 && this.pages.length > 0) {
+                  Button(this.isUpdatingCover ? localized('更新中…') : localized('设为封面'))
+                    .height(26)
+                    .padding({ left: 10, right: 10 })
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FF8AB4FF')
+                    .backgroundColor('#2B4C8DFF')
+                    .borderRadius(99)
+                    .enabled(!this.isUpdatingCover)
+                    .accessibilityText(localized('将当前页设为封面'))
+                    .onClick(() => {
+                      this.handleQuickSetCover();
+                    })
+                }
+
+                Text(this.readerModeBadge())
+                  .fontSize(11)
                   .fontWeight(FontWeight.Medium)
+                  .fontColor('#D9FFFFFF')
+                  .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                  .backgroundColor('#24FFFFFF')
+                  .borderRadius(99)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Row({ space: 10 }) {
+                Text(this.readerProgressLabel())
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Bold)
                   .fontColor(Color.White)
-                  .width(62)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .backgroundColor('#24FFFFFF')
+                  .borderRadius(99)
+                  .constraintSize({ minWidth: 64 })
                   .textAlign(TextAlign.Center)
 
                 Slider({
@@ -1072,8 +1233,8 @@ export struct ArchiveReaderPage {
                   step: 1,
                   style: SliderStyle.OutSet
                 })
-                  .selectedColor('#FF3F7CFF')
-                  .trackColor('#66FFFFFF')
+                  .selectedColor('#FF4C8DFF')
+                  .trackColor('#40FFFFFF')
                   .blockColor(Color.White)
                   .layoutWeight(1)
                   .onChange((value: number, mode: SliderChangeMode) => {
@@ -1085,13 +1246,27 @@ export struct ArchiveReaderPage {
                       this.syncProgress(this.pages[targetIndex]);
                     }
                   })
+
+                Text(`${Math.round((this.currentPageIndex + 1) / Math.max(this.pages.length, 1) * 100)}%`)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#B8FFFFFF')
+                  .width(38)
+                  .textAlign(TextAlign.End)
               }
               .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
-            .padding({ left: 14, right: 18, top: 12, bottom: 18 })
-            .backgroundColor('#CC000000')
-            .borderRadius({ topLeft: 20, topRight: 20 })
+            .constraintSize({ maxWidth: 640 })
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+            .margin({ left: 12, right: 12, bottom: 16 })
+            .backgroundColor('#D9111620')
+            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+            .borderRadius(26)
+            .border({ width: 0.5, color: '#29FFFFFF' })
+            .shadow({ radius: 26, color: '#99000000', offsetX: 0, offsetY: 8 })
+            .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
           }
           .width('100%')
           .height('100%')
@@ -1099,101 +1274,150 @@ export struct ArchiveReaderPage {
         }
 
         if (this.readerSettingsVisible) {
-          Stack({ alignContent: Alignment.Center }) {
+          Stack({ alignContent: Alignment.Bottom }) {
             Column()
               .width('100%')
               .height('100%')
-              .backgroundColor('#66000000')
+              .backgroundColor('#73000000')
               .onClick(() => {
                 this.readerSettingsVisible = false;
               })
 
             Column({ space: 18 }) {
-              Row() {
+              // Sheet handle indicator.
+              Row()
+                .width(36)
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor('#4DFFFFFF')
+                .alignSelf(ItemAlign.Center)
+
+              Row({ space: 10 }) {
                 Text(localized('当前文档阅读设置'))
-                  .copyOption(CopyOptions.LocalDevice)
-                  .fontSize(19)
+                  .fontSize(18)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Color.White)
                   .layoutWeight(1)
 
+                Button({ type: ButtonType.Circle }) {
+                  Text('×')
+                    .fontSize(18)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Color.White)
+                }
+                .width(34)
+                .height(34)
+                .backgroundColor('#24FFFFFF')
+                .accessibilityText(localized('取消'))
+                .onClick(() => {
+                  this.readerSettingsVisible = false;
+                })
               }
               .width('100%')
 
-              Text(localized('阅读方式'))
-                .copyOption(CopyOptions.LocalDevice)
-                .fontSize(14)
-                .fontColor('#CCFFFFFF')
-                .width('100%')
+              Column({ space: 10 }) {
+                Text(localized('阅读方式'))
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#B8FFFFFF')
+                  .width('100%')
 
-              Row({ space: 8 }) {
-                ForEach([localized('单页阅读'), localized('双页阅读'), localized('瀑布连续阅读')],
-                  (label: string, index: number) => {
-                    Button() {
-                      Text(label)
-                        .copyOption(CopyOptions.LocalDevice)
-                        .fontSize(14)
-                        .fontColor(Color.White)
-                        .maxLines(1)
-                        .hitTestBehavior(HitTestMode.None)
+                SegmentedSelector({
+                  options: [localized('单页'), localized('双页'), localized('瀑布')],
+                  selectedIndex: this.readerModeIndex,
+                  darkSurface: true,
+                  onSelect: (index: number): void => {
+                    this.applyCurrentReaderMode(index);
+                  }
+                })
+              }
+              .width('100%')
+
+              Column({ space: 10 }) {
+                Text(localized('阅读方向'))
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#B8FFFFFF')
+                  .width('100%')
+
+                SegmentedSelector({
+                  options: [localized('从左向右'), localized('从右向左')],
+                  selectedIndex: this.readDirectionIndex,
+                  darkSurface: true,
+                  onSelect: (index: number): void => {
+                    this.applyCurrentReaderDirection(index);
+                  }
+                })
+              }
+              .width('100%')
+
+              if (!this.params.offline && this.serverUrl.length > 0 && this.pages.length > 0) {
+                Divider()
+                  .color('#1FFFFFFF')
+
+                Column({ space: 10 }) {
+                  Text(localized('封面设置'))
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#B8FFFFFF')
+                    .width('100%')
+
+                  if (this.visibleCoverCandidatePages().length === 2) {
+                    Row({ space: 10 }) {
+                      ForEach(this.visibleCoverCandidatePages(), (pageNum: number) => {
+                        Button(this.isUpdatingCover ? localized('正在更新封面…') :
+                          localized(`将第 ${pageNum} 页设为封面`, `Set page ${pageNum} as cover`))
+                          .layoutWeight(1)
+                          .height(42)
+                          .borderRadius(21)
+                          .fontSize(13.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Color.White)
+                          .backgroundColor('#334C8DFF')
+                          .border({ width: 0.5, color: '#554C8DFF' })
+                          .enabled(!this.isUpdatingCover)
+                          .onClick(() => {
+                            this.setPageAsCover(pageNum);
+                          })
+                      }, (pageNum: number) => `set-cover-${pageNum}`)
                     }
-                      .layoutWeight(1)
+                    .width('100%')
+                  } else {
+                    Button(this.isUpdatingCover ? localized('正在更新封面…') :
+                      localized(`将第 ${this.pageNumberAt(this.currentPageIndex)} 页设为封面`,
+                        `Set page ${this.pageNumberAt(this.currentPageIndex)} as cover`))
+                      .width('100%')
                       .height(44)
-                      .backgroundColor(this.readerModeIndex === index ?
-                        '#CC3F7CFF' : '#664A5068')
-                      .borderRadius(12)
+                      .borderRadius(22)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Color.White)
+                      .backgroundColor('#334C8DFF')
+                      .border({ width: 0.5, color: '#554C8DFF' })
+                      .enabled(!this.isUpdatingCover)
                       .onClick(() => {
-                        this.applyCurrentReaderMode(index);
-                      });
-                  },
-                  (label: string) => `reader-mode-${label}`)
-              }
-              .width('100%')
-
-              Divider()
-                .color('#33FFFFFF')
-
-              Text(localized('阅读方向'))
-                .copyOption(CopyOptions.LocalDevice)
-                .fontSize(14)
-                .fontColor('#CCFFFFFF')
+                        this.setPageAsCover(this.pageNumberAt(this.currentPageIndex));
+                      })
+                  }
+                }
                 .width('100%')
-
-              Row({ space: 8 }) {
-                ForEach([localized('从左向右'), localized('从右向左')],
-                  (label: string, index: number) => {
-                    Button() {
-                      Text(label)
-                        .copyOption(CopyOptions.LocalDevice)
-                        .fontSize(14)
-                        .fontColor(Color.White)
-                        .hitTestBehavior(HitTestMode.None)
-                    }
-                      .layoutWeight(1)
-                      .height(44)
-                      .backgroundColor(this.readDirectionIndex === index ?
-                        '#CC3F7CFF' : '#664A5068')
-                      .borderRadius(12)
-                      .onClick(() => {
-                        this.applyCurrentReaderDirection(index);
-                      });
-                  },
-                  (label: string) => `reader-direction-${label}`)
               }
-              .width('100%')
 
               Text(localized('仅对当前文档生效，不会修改设置页中的全局默认值'))
-                .copyOption(CopyOptions.LocalDevice)
                 .fontSize(12)
-                .fontColor('#99FFFFFF')
+                .lineHeight(18)
+                .fontColor('#8CFFFFFF')
                 .width('100%')
             }
-            .width('88%')
-            .padding(20)
-            .backgroundColor('#E61C2434')
-            .borderRadius(24)
-            .border({ width: 1, color: '#55FFFFFF' })
-            .shadow({ radius: 24, color: '#99000000', offsetX: 0, offsetY: 8 })
+            .width('100%')
+            .constraintSize({ maxWidth: 560 })
+            .padding({ left: 20, right: 20, top: 12, bottom: 28 })
+            .backgroundColor('#EB141A24')
+            .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
+            .borderRadius({ topLeft: 28, topRight: 28 })
+            .border({ width: 0.5, color: '#2EFFFFFF' })
+            .shadow({ radius: 32, color: '#B3000000', offsetX: 0, offsetY: -6 })
+            .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
           }
           .width('100%')
           .height('100%')
@@ -1270,10 +1494,9 @@ export struct ArchiveReaderPage {
    */
   @Builder
   private preloadedAheadRow() {
-    Row({ space: 10 }) {
+    Row({ space: 8 }) {
       Text(this.preloadedAheadLabel())
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(12)
+        .fontSize(11.5)
         .fontColor('#CCFFFFFF')
         .hitTestBehavior(HitTestMode.None)
 
@@ -1282,12 +1505,97 @@ export struct ArchiveReaderPage {
         total: Math.max(this.preloadedAheadTotal, 1),
         type: ProgressType.Linear
       })
-        .width(84)
+        .width(68)
         .height(4)
-        .color('#FF3F7CFF')
-        .backgroundColor('#40FFFFFF')
+        .color('#FF4C8DFF')
+        .backgroundColor('#38FFFFFF')
     }
-    .width('100%')
+    .layoutWeight(1)
+  }
+
+  private readerModeBadge(): string {
+    if (this.readerModeIndex === 2) {
+      return localized('瀑布');
+    }
+    const mode: string = this.readerModeIndex === 1 ? localized('双页') : localized('单页');
+    const dir: string = this.readDirectionIndex === 1 ? '←' : '→';
+    return `${mode} ${dir}`;
+  }
+
+  /**
+   * Pages currently visible on screen, ordered left-to-right as displayed.
+   * Single-page and waterfall modes return one page; double-page spreads return
+   * both visible pages so the user can pick either one as the cover.
+   */
+  private visibleCoverCandidatePages(): Array<number> {
+    if (this.pages.length === 0) {
+      return [];
+    }
+    if (this.readerModeIndex === 1) {
+      const spreadIndex: number = this.currentSpreadIndex();
+      if (spreadIndex >= 0 && spreadIndex < this.spreadDataSource.totalCount()) {
+        const spread: ReaderSpread = this.spreadDataSource.getData(spreadIndex);
+        if (spread.laterPage !== undefined) {
+          return this.readDirectionIndex === 1 ?
+            [spread.laterPage.pageNumber, spread.earlierPage.pageNumber] :
+            [spread.earlierPage.pageNumber, spread.laterPage.pageNumber];
+        }
+        return [spread.earlierPage.pageNumber];
+      }
+    }
+    return [this.pageNumberAt(this.currentPageIndex)];
+  }
+
+  private handleQuickSetCover(): void {
+    const candidates: Array<number> = this.visibleCoverCandidatePages();
+    if (candidates.length === 0) {
+      return;
+    }
+    if (candidates.length === 2) {
+      // Two pages are visible side-by-side: open the bottom sheet so the user
+      // can choose which page becomes the cover.
+      this.readerSettingsVisible = true;
+      return;
+    }
+    this.setPageAsCover(candidates[0]);
+  }
+
+  private async setPageAsCover(oneBasedPageNumber: number): Promise<void> {
+    if (this.isUpdatingCover || this.params.archive.id.length === 0 ||
+      this.serverUrl.length === 0 || oneBasedPageNumber <= 0) {
+      return;
+    }
+    this.isUpdatingCover = true;
+    try {
+      const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+      await client.updateArchiveThumbnail(this.params.archive.id, oneBasedPageNumber);
+      const context: common.UIAbilityContext =
+        this.getUIContext().getHostContext() as common.UIAbilityContext;
+      new ImageDiskCache(context, this.serverUrl).clearArchiveCover(this.params.archive.id);
+      AppStorage.setOrCreate(
+        'lanarkLastUpdatedCoverId',
+        `${this.params.archive.id}:${Date.now()}`
+      );
+      this.readerSettingsVisible = false;
+      this.showReaderToast(
+        localized(`已将第 ${oneBasedPageNumber} 页设为封面`,
+          `Page ${oneBasedPageNumber} set as cover`)
+      );
+    } catch (error) {
+      this.showReaderToast(
+        describeUserFacingError(error, localized('更新封面失败'))
+      );
+    } finally {
+      this.isUpdatingCover = false;
+    }
+  }
+
+  private showReaderToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (error) {
+      // Toast availability must not affect reading.
+    }
   }
 
   private preloadedAheadLabel(): string {
@@ -1816,6 +2124,12 @@ export struct ArchiveReaderPage {
   }
 
   private async syncProgress(page: ReaderPage): Promise<void> {
+    if (this.params.archive.id.length > 0) {
+      AppStorage.setOrCreate(
+        'lanarkLastUpdatedProgress',
+        `${this.params.archive.id}|${page.pageNumber}|${this.pages.length}|${Date.now()}`
+      );
+    }
     if (this.params.offline) {
       this.offlineProgress = page.pageNumber;
       const context: common.UIAbilityContext =
@@ -1904,6 +2218,22 @@ export struct ArchiveReaderPage {
     }
   }
 
+  private currentArchiveSnapshot(): ArchiveItem {
+    let latestProgress: number = this.params.offline ?
+      Math.max(this.offlineProgress, this.params.archive.progress) :
+      this.params.archive.progress;
+    if (this.pages.length > 0 && this.currentPageIndex >= 0 &&
+      this.currentPageIndex < this.pages.length) {
+      latestProgress = this.pages[this.currentPageIndex].pageNumber;
+    }
+    const payload: ArchiveIndexPayload = this.params.archive.toPayload();
+    payload.progress = latestProgress;
+    if (payload.pagecount <= 0 && this.pages.length > 0) {
+      payload.pagecount = this.pages.length;
+    }
+    return new ArchiveItem(payload);
+  }
+
   private openArchiveInfo(): void {
     if (this.pages.length > 0 && this.currentPageIndex >= 0 &&
       this.currentPageIndex < this.pages.length) {
@@ -1912,7 +2242,7 @@ export struct ArchiveReaderPage {
     this.pathStack.pushPath({
       name: 'ArchiveInfo',
       param: new ArchiveInfoRouteParams(
-        this.params.archive,
+        this.currentArchiveSnapshot(),
         this.params.offline,
         this.params.offlineServerUrl
       )

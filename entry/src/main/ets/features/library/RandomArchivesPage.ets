@@ -12,6 +12,7 @@ import {
 } from '../../domain/model/LanraragiModels';
 import { localized } from '../../common/Localization';
 import { gridColumnsForWidth } from '../../common/GridColumns';
+import { EmptyStateView, PageTopBar } from '../../common/UiComponents';
 import { AppLog } from '../../data/log/AppLog';
 import { ArchiveGridCard } from './ArchiveGridCard';
 
@@ -40,6 +41,8 @@ export struct RandomArchivesPage {
   // this screen show fewer, larger covers than the library on the same device.
   @State private gridColumns: number = 0;
   @State private contentWidth: number = 0;
+  @StorageProp('lanarkLastUpdatedProgress') @Watch('onGlobalProgressUpdated')
+  private lastUpdatedProgress: string = '';
 
   aboutToAppear(): void {
     // The column count comes from the grid's own measured width, which is what
@@ -47,6 +50,29 @@ export struct RandomArchivesPage {
     // arrives with the first layout; until then the two-column fallback applies,
     // exactly as it does in the library.
     this.load();
+  }
+
+  private onGlobalProgressUpdated(): void {
+    const signal: string = this.lastUpdatedProgress;
+    if (signal.length === 0 || this.archives.length === 0) {
+      return;
+    }
+    const parts: Array<string> = signal.split('|');
+    if (parts.length < 2) {
+      return;
+    }
+    const archiveId: string = parts[0];
+    const pageNumber: number = Number.parseInt(parts[1]);
+    if (archiveId.length === 0 || Number.isNaN(pageNumber) || pageNumber < 0) {
+      return;
+    }
+    const index: number = this.archives.findIndex((item: ArchiveItem) => item.id === archiveId);
+    if (index < 0 || this.archives[index].progress === pageNumber) {
+      return;
+    }
+    const next: Array<ArchiveItem> = this.archives.slice();
+    next[index] = next[index].withProgress(pageNumber);
+    this.archives = next;
   }
 
   /**
@@ -108,47 +134,42 @@ export struct RandomArchivesPage {
 
   build() {
     NavDestination() {
-      Column({ space: 12 }) {
-        Row({ space: 10 }) {
-          Text(`${this.archives.length} ${localized('本', 'archives')}`)
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(13)
-            .fontColor($r('app.color.text_tertiary'))
-            .layoutWeight(1)
-
-          Button() {
-            Image($r('app.media.icon_refresh'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.accent_text'))
-          }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .enabled(!this.isLoading)
-          .backgroundColor($r('app.color.accent_soft'))
-          .accessibilityText(localized('换一批'))
-          .onClick(() => {
+      Column({ space: 10 }) {
+        PageTopBar({
+          title: localized('随机档案'),
+          subtitle: this.archives.length > 0 ?
+            `${this.archives.length} ${localized('本', 'archives')}` : '',
+          backAccessibilityText: localized('返回档案库'),
+          onBack: (): void => {
+            this.pathStack.pop();
+          },
+          actionLabel: localized('换一批'),
+          actionIcon: $r('app.media.icon_refresh'),
+          actionEnabled: !this.isLoading,
+          actionAccessibilityText: localized('换一批'),
+          onAction: (): void => {
             this.load();
-          })
-        }
-        .width('100%')
+          }
+        })
 
-        if (this.loadError.length > 0) {
-          Text(this.loadError)
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(14)
-            .fontColor($r('app.color.error'))
-            .width('100%')
-        }
-        if (this.isLoading && this.archives.length === 0) {
-          Column({ space: 12 }) {
+        if (this.loadError.length > 0 && this.archives.length === 0) {
+          EmptyStateView({
+            icon: $r('app.media.icon_random'),
+            title: localized('随机档案加载失败'),
+            description: this.loadError,
+            isError: true,
+            actionLabel: localized('重试'),
+            onAction: (): void => {
+              this.load();
+            }
+          })
+        } else if (this.isLoading && this.archives.length === 0) {
+          Column({ space: 14 }) {
             LoadingProgress()
-              .width(32)
-              .height(32)
+              .width(34)
+              .height(34)
+              .color($r('app.color.accent'))
             Text(localized('正在抽取…'))
-              .copyOption(CopyOptions.LocalDevice)
               .fontSize(14)
               .fontColor($r('app.color.text_secondary'))
           }
@@ -169,14 +190,15 @@ export struct RandomArchivesPage {
               .onClick(() => {
                 this.openArchive(archive);
               })
-            }, (archive: ArchiveItem) => `${archive.id}-${archive.title}`)
+            }, (archive: ArchiveItem) => `${archive.id}-${archive.progress}-${archive.title}`)
           }
           .columnsTemplate(this.gridTemplate())
-          .columnsGap(10)
-          .rowsGap(10)
+          .columnsGap(12)
+          .rowsGap(12)
           .width('100%')
           .layoutWeight(1)
-          .padding({ bottom: 24 })
+          .padding({ top: 2, bottom: 24 })
+          .edgeEffect(EdgeEffect.Spring)
           .scrollBar(BarState.Off)
           .onAreaChange((oldValue: Area, newValue: Area) => {
             // Already in vp, and the horizontal padding now sits on the container
@@ -192,10 +214,11 @@ export struct RandomArchivesPage {
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 16, right: 16, top: 6 })
+      .constraintSize({ maxWidth: 1400 })
+      .padding({ left: 16, right: 16, top: 4 })
       .backgroundColor($r('app.color.page_background'))
     }
-    .title(localized('随机档案'))
+    .hideTitleBar(true)
     .backgroundColor($r('app.color.page_background'))
   }
 
@@ -210,7 +233,7 @@ export struct RandomArchivesPage {
     if (this.gridColumns > 0) {
       return this.gridColumns;
     }
-    return gridColumnsForWidth(this.contentWidth, 160, 10);
+    return gridColumnsForWidth(this.contentWidth, 160, 12);
   }
 
   private gridTemplate(): string {

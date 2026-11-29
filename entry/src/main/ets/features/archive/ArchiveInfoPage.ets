@@ -10,7 +10,9 @@ import {
   ServerConfig
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, isEnglishSystemLanguage, localized } from '../../common/Localization';
+import { PageTopBar } from '../../common/UiComponents';
 import { AppLog } from '../../data/log/AppLog';
+import { ArchiveCoverView } from '../library/ArchiveCoverView';
 
 function emptyArchive(): ArchiveItem {
   const payload: ArchiveIndexPayload = {
@@ -38,10 +40,15 @@ export struct ArchiveInfoPage {
   onTagSelected: (tag: string) => void = (tag: string): void => {};
   onArchiveDeleted: (archiveId: string) => void = (archiveId: string): void => {};
   onLocalDownloadDeleted: (archiveId: string) => void = (archiveId: string): void => {};
+  @State private displayArchive: ArchiveItem = emptyArchive();
+  @StorageProp('lanarkLastUpdatedProgress') @Watch('onGlobalProgressUpdated')
+  private lastUpdatedProgress: string = '';
   @State private isDeleting: boolean = false;
   @State private deleteError: string = '';
   @State private downloadTask: DownloadTask | undefined = undefined;
   @State private isDownloaded: boolean = false;
+  @State private coverServerUrl: string = '';
+  @State private coverApiKey: string = '';
   // `isDownloaded` is only meaningful once a check has actually succeeded. A
   // failed check must not read as "not downloaded", because that is exactly what
   // decides whether deleting touches the server copy.
@@ -52,8 +59,32 @@ export struct ArchiveInfoPage {
   };
 
   aboutToAppear(): void {
+    this.displayArchive = this.archive;
     this.refreshDownloadState();
     DownloadManager.addChangeListener(this.downloadListener);
+  }
+
+  private onGlobalProgressUpdated(): void {
+    const signal: string = this.lastUpdatedProgress;
+    if (signal.length === 0 || this.archive.id.length === 0) {
+      return;
+    }
+    const parts: Array<string> = signal.split('|');
+    if (parts.length < 3 || parts[0] !== this.archive.id) {
+      return;
+    }
+    const pageNumber: number = Number.parseInt(parts[1]);
+    const pageCount: number = Number.parseInt(parts[2]);
+    if (Number.isNaN(pageNumber) || pageNumber < 0) {
+      return;
+    }
+    const base: ArchiveItem = this.displayArchive.id.length > 0 ? this.displayArchive : this.archive;
+    const payload: ArchiveIndexPayload = base.toPayload();
+    payload.progress = pageNumber;
+    if (!Number.isNaN(pageCount) && pageCount > 0 && payload.pagecount <= 0) {
+      payload.pagecount = pageCount;
+    }
+    this.displayArchive = new ArchiveItem(payload);
   }
 
   aboutToDisappear(): void {
@@ -83,37 +114,17 @@ export struct ArchiveInfoPage {
 
   build() {
     NavDestination() {
-      Column({ space: 8 }) {
-        Row({ space: 10 }) {
-          Button() {
-            Image($r('app.media.icon_chevron_left'))
-              .width(21)
-              .height(21)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_primary'))
-          }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor($r('app.color.surface'))
-          .border({ width: 1, color: $r('app.color.divider') })
-          .accessibilityText(localized('返回阅读界面'))
-          .onClick(() => {
+      Column({ space: 6 }) {
+        PageTopBar({
+          title: localized('档案信息'),
+          backAccessibilityText: localized('返回阅读界面'),
+          onBack: (): void => {
             this.pathStack.pop();
-          })
+          }
+        })
+          .padding({ left: 16, right: 16, top: 4 })
 
-          Text(localized('档案信息'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
-
-        List({ space: 18 }) {
+        List({ space: 14 }) {
           ListItem() {
             this.archiveSummaryCard()
           }
@@ -129,11 +140,13 @@ export struct ArchiveInfoPage {
         }
         .width('100%')
         .layoutWeight(1)
+        .edgeEffect(EdgeEffect.Spring)
         .scrollBar(BarState.Off)
-        .padding({ left: 16, right: 16, bottom: 32 })
+        .padding({ left: 16, right: 16, top: 4, bottom: 32 })
       }
       .width('100%')
       .height('100%')
+      .constraintSize({ maxWidth: 820 })
       .backgroundColor($r('app.color.page_background'))
     }
     .hideTitleBar(true)
@@ -143,18 +156,34 @@ export struct ArchiveInfoPage {
   @Builder
   private downloadSection() {
     Column({ space: 12 }) {
-      Row() {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.icon_download'))
+            .width(18)
+            .height(18)
+            .renderMode(ImageRenderMode.Template)
+            .fillColor(this.isDownloaded ? $r('app.color.success') : $r('app.color.accent_text'))
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(11)
+        .backgroundColor(this.isDownloaded ? $r('app.color.success_soft') : $r('app.color.accent_soft'))
+
         Text(localized('离线阅读'))
           .copyOption(CopyOptions.LocalDevice)
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary'))
           .layoutWeight(1)
+
         if (this.isDownloaded) {
           Text(localized('已下载'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(13)
-            .fontColor($r('app.color.accent_text'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.success'))
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .backgroundColor($r('app.color.success_soft'))
+            .borderRadius(99)
         }
       }
       .width('100%')
@@ -168,20 +197,23 @@ export struct ArchiveInfoPage {
 
       if (this.downloadTask !== undefined &&
         (this.downloadTask.status === 'downloading' || this.downloadTask.status === 'queued')) {
-        Progress({
-          value: this.downloadTask.completedPages,
-          total: Math.max(this.downloadTask.totalPages, 1),
-          type: ProgressType.Linear
-        })
-          .width('100%')
-          .height(6)
-          .color($r('app.color.accent'))
-          .backgroundColor($r('app.color.surface_muted'))
-        Text(`${this.downloadTask.completedPages}/${this.downloadTask.totalPages} ${localized('页', 'pages')} · ${localized('下载中')}`)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
+        Column({ space: 6 }) {
+          Progress({
+            value: this.downloadTask.completedPages,
+            total: Math.max(this.downloadTask.totalPages, 1),
+            type: ProgressType.Linear
+          })
+            .width('100%')
+            .height(6)
+            .color($r('app.color.accent'))
+            .backgroundColor($r('app.color.surface_muted'))
+          Text(`${this.downloadTask.completedPages}/${this.downloadTask.totalPages} ${localized('页', 'pages')} · ${localized('下载中')}`)
+            .copyOption(CopyOptions.LocalDevice)
+            .fontSize(12)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        }
+        .width('100%')
       }
 
       if (this.downloadTask !== undefined && this.downloadTask.status === 'failed') {
@@ -192,22 +224,23 @@ export struct ArchiveInfoPage {
           .width('100%')
           .padding(10)
           .backgroundColor($r('app.color.error_soft'))
-          .borderRadius(10)
+          .borderRadius(12)
       }
 
       Button(this.isDownloaded ? localized('已下载，可离线阅读') :
         (this.downloadTask !== undefined && this.downloadTask.status === 'downloading' ?
           localized('下载管理中') : localized('下载当前档案')))
         .width('100%')
-        .height(48)
+        .height(46)
+        .borderRadius(23)
         .enabled(!this.isDownloaded &&
           (this.downloadTask === undefined ||
             (this.downloadTask.status !== 'downloading' && this.downloadTask.status !== 'queued')))
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.isDownloaded ? $r('app.color.accent_text') : Color.White)
+        .fontColor(this.isDownloaded ? $r('app.color.success') : Color.White)
         .backgroundColor(this.isDownloaded ?
-          $r('app.color.accent_soft') : $r('app.color.accent'))
+          $r('app.color.success_soft') : $r('app.color.accent'))
         .onClick(() => {
           this.startDownload();
         })
@@ -215,30 +248,152 @@ export struct ArchiveInfoPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   @Builder
   private archiveSummaryCard() {
-    Column({ space: 7 }) {
-      Text(this.archive.title)
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(22)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.text_primary'))
-        .width('100%')
-      Text(`${this.archive.pageCount} ${localized('页', 'pages')} · ${this.archive.progressText}`)
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(14)
-        .fontColor($r('app.color.text_secondary'))
-        .width('100%')
+    Stack({ alignContent: Alignment.TopStart }) {
+      // Soft atmospheric blurred backdrop derived from the archive cover.
+      if (this.coverServerUrl.length > 0 && this.archive.id.length > 0) {
+        ArchiveCoverView({
+          archiveId: this.archive.id,
+          fileExtension: this.archive.fileExtension,
+          serverUrl: this.coverServerUrl,
+          apiKey: this.coverApiKey,
+          coverWidth: '100%',
+          coverHeight: 168,
+          coverRadius: 0,
+          cropCover: true
+        })
+          .blur(32)
+          .opacity(0.24)
+          .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row({ space: 16 }) {
+        Stack() {
+          if (this.coverServerUrl.length > 0 && this.archive.id.length > 0) {
+            ArchiveCoverView({
+              archiveId: this.archive.id,
+              fileExtension: this.archive.fileExtension,
+              serverUrl: this.coverServerUrl,
+              apiKey: this.coverApiKey,
+              coverWidth: 96,
+              coverHeight: 136,
+              coverRadius: 12,
+              cropCover: true
+            })
+          } else {
+            Column() {
+              Text(this.archive.fileExtension.length > 0 ?
+                this.archive.fileExtension.toUpperCase() : 'ARC')
+                .fontSize(12)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.extension_text'))
+            }
+            .width(96)
+            .height(136)
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor($r('app.color.surface_muted'))
+            .borderRadius(12)
+          }
+        }
+        .borderRadius(12)
+        .shadow({ radius: 16, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 6 })
+
+        Column({ space: 10 }) {
+          Text(this.archive.title)
+            .copyOption(CopyOptions.LocalDevice)
+            .fontSize(18)
+            .lineHeight(24)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(4)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            if (this.archive.fileExtension.length > 0) {
+              Text(this.archive.fileExtension.toUpperCase())
+                .fontSize(11)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.extension_text'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .backgroundColor($r('app.color.surface_muted'))
+                .borderRadius(8)
+                .margin({ right: 6, bottom: 6 })
+            }
+
+            Text(`${this.displayArchive.pageCount} ${localized('页', 'pages')}`)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_secondary'))
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor($r('app.color.surface_muted'))
+              .borderRadius(8)
+              .margin({ right: 6, bottom: 6 })
+
+            if (this.isDownloaded || this.offline) {
+              Text(localized('已离线'))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.success'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .backgroundColor($r('app.color.success_soft'))
+                .borderRadius(8)
+                .margin({ right: 6, bottom: 6 })
+            }
+          }
+          .width('100%')
+
+          Column({ space: 6 }) {
+            Row() {
+              Text(localized('阅读进度'))
+                .fontSize(12)
+                .fontColor($r('app.color.text_tertiary'))
+                .layoutWeight(1)
+              Text(this.displayArchive.progressText)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.displayArchive.readingState === 2 ?
+                  $r('app.color.success') : $r('app.color.accent_text'))
+            }
+            .width('100%')
+
+            Stack({ alignContent: Alignment.Start }) {
+              Row()
+                .width('100%')
+                .height(5)
+                .backgroundColor($r('app.color.surface_muted'))
+                .borderRadius(2.5)
+              Row()
+                .width(`${Math.min(this.displayArchive.progressRatio * 100, 100)}%`)
+                .height(5)
+                .backgroundColor(this.displayArchive.readingState === 2 ?
+                  $r('app.color.success') : $r('app.color.accent'))
+                .borderRadius(2.5)
+            }
+            .width('100%')
+            .height(5)
+          }
+          .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding(16)
+      .alignItems(VerticalAlign.Top)
     }
     .width('100%')
-    .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 16, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
+    .clip(true)
   }
 
   @Builder
@@ -252,9 +407,12 @@ export struct ArchiveInfoPage {
           .fontColor($r('app.color.text_primary'))
           .layoutWeight(1)
         Text(`${this.archive.tagItems().length} ${localized('项', 'tags')}`)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(13)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_tertiary'))
+          .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+          .backgroundColor($r('app.color.surface_muted'))
+          .borderRadius(99)
       }
       .width('100%')
 
@@ -264,24 +422,39 @@ export struct ArchiveInfoPage {
           .fontSize(14)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-          .padding({ top: 10, bottom: 10 })
+          .padding({ top: 8, bottom: 8 })
       } else {
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.archive.tagItems(), (tag: string, index: number) => {
-            Row() {
-              Text(tag)
-                .copyOption(CopyOptions.LocalDevice)
-                .fontSize(13)
-                .lineHeight(19)
-                .fontColor($r('app.color.accent_text'))
-                .maxLines(3)
-                .hitTestBehavior(HitTestMode.None)
+            Row({ space: 4 }) {
+              if (this.tagNamespace(tag).length > 0) {
+                Text(this.tagNamespace(tag))
+                  .fontSize(11.5)
+                  .fontColor(this.tagTextColor(tag))
+                  .opacity(0.72)
+                  .hitTestBehavior(HitTestMode.None)
+                Text(this.tagBody(tag))
+                  .fontSize(12.5)
+                  .lineHeight(18)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.tagTextColor(tag))
+                  .maxLines(3)
+                  .hitTestBehavior(HitTestMode.None)
+              } else {
+                Text(tag)
+                  .fontSize(12.5)
+                  .lineHeight(18)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.tagTextColor(tag))
+                  .maxLines(3)
+                  .hitTestBehavior(HitTestMode.None)
+              }
             }
             .constraintSize({ maxWidth: '100%' })
-            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+            .padding({ left: 11, right: 11, top: 6, bottom: 6 })
             .margin({ right: 8, bottom: 8 })
-            .backgroundColor($r('app.color.accent_soft'))
-            .borderRadius(11)
+            .backgroundColor(this.tagBackgroundColor(tag))
+            .borderRadius(99)
             .accessibilityText(`${localized('搜索标签', 'Search tag')} ${tag}`)
             .onClick(() => {
               this.onTagSelected(tag);
@@ -294,20 +467,93 @@ export struct ArchiveInfoPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
+  }
+
+  private tagNamespace(tag: string): string {
+    const colon: number = tag.indexOf(':');
+    if (colon <= 0) {
+      return '';
+    }
+    return tag.substring(0, colon).trim();
+  }
+
+  private tagBody(tag: string): string {
+    const colon: number = tag.indexOf(':');
+    if (colon <= 0) {
+      return tag;
+    }
+    return tag.substring(colon + 1).trim();
+  }
+
+  private tagBackgroundColor(tag: string): ResourceColor {
+    const ns: string = this.tagNamespace(tag).toLowerCase();
+    if (ns === 'artist') {
+      return $r('app.color.tag_artist_bg');
+    }
+    if (ns === 'group') {
+      return $r('app.color.tag_group_bg');
+    }
+    if (ns === 'parody' || ns === 'series') {
+      return $r('app.color.tag_parody_bg');
+    }
+    if (ns === 'character') {
+      return $r('app.color.tag_character_bg');
+    }
+    if (ns === 'language') {
+      return $r('app.color.tag_language_bg');
+    }
+    return $r('app.color.accent_soft');
+  }
+
+  private tagTextColor(tag: string): ResourceColor {
+    const ns: string = this.tagNamespace(tag).toLowerCase();
+    if (ns === 'artist') {
+      return $r('app.color.tag_artist_text');
+    }
+    if (ns === 'group') {
+      return $r('app.color.tag_group_text');
+    }
+    if (ns === 'parody' || ns === 'series') {
+      return $r('app.color.tag_parody_text');
+    }
+    if (ns === 'character') {
+      return $r('app.color.tag_character_text');
+    }
+    if (ns === 'language') {
+      return $r('app.color.tag_language_text');
+    }
+    return $r('app.color.accent_text');
   }
 
   @Builder
   private dangerSection() {
     Column({ space: 12 }) {
-      Text(this.isDownloaded || this.offline ? localized('本地下载管理') : localized('危险操作'))
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(17)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.isDownloaded || this.offline ?
-          $r('app.color.text_primary') : $r('app.color.error'))
-        .width('100%')
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.icon_trash'))
+            .width(18)
+            .height(18)
+            .renderMode(ImageRenderMode.Template)
+            .fillColor($r('app.color.error'))
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(11)
+        .backgroundColor($r('app.color.error_soft'))
+
+        Text(this.isDownloaded || this.offline ? localized('本地下载管理') : localized('危险操作'))
+          .copyOption(CopyOptions.LocalDevice)
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.isDownloaded || this.offline ?
+            $r('app.color.text_primary') : $r('app.color.error'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+
       Text(this.isDownloaded || this.offline ?
         localized('这里只删除本地离线副本，不会删除服务器档案。') :
         localized('删除会同时移除服务器中的档案文件和元数据，此操作无法撤销。'))
@@ -325,13 +571,14 @@ export struct ArchiveInfoPage {
           .width('100%')
           .padding(10)
           .backgroundColor($r('app.color.error_soft'))
-          .borderRadius(10)
+          .borderRadius(12)
       }
 
       Button(this.isDeleting ? localized('正在删除…') :
         (this.isDownloaded || this.offline ? localized('删除本地下载') : localized('删除当前档案')))
         .width('100%')
-        .height(48)
+        .height(46)
+        .borderRadius(23)
         .enabled(!this.isDeleting)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
@@ -344,8 +591,9 @@ export struct ArchiveInfoPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.error_soft') })
-    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.error_soft') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   private async confirmDelete(): Promise<void> {
@@ -483,9 +731,18 @@ export struct ArchiveInfoPage {
       const config: ServerConfig = await this.repository().load();
       const storageServerUrl: string = this.offlineServerUrl.length > 0 ?
         this.offlineServerUrl : config.serverUrl;
+      this.coverServerUrl = storageServerUrl;
+      this.coverApiKey = config.apiKey;
       this.isDownloaded = storageServerUrl.length > 0 &&
         new OfflineArchiveCache(context, storageServerUrl).isDownloaded(this.archive.id);
       this.isDownloadStateKnown = storageServerUrl.length > 0;
+      if (this.offline && this.displayArchive.progress <= 0 && this.archive.id.length > 0) {
+        const savedOfflineProgress: number =
+          await new OfflineProgressRepository(context).load(this.archive.id);
+        if (savedOfflineProgress > 0 && savedOfflineProgress > this.displayArchive.progress) {
+          this.displayArchive = this.displayArchive.withProgress(savedOfflineProgress);
+        }
+      }
     } catch (error) {
       // A failed check leaves the state unknown rather than "not downloaded".
       this.isDownloadStateKnown = false;

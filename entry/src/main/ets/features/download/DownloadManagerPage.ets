@@ -3,6 +3,7 @@ import { OfflineArchiveCache, OfflineArchiveRecord } from '../../data/cache/Offl
 import { ServerConfigRepository } from '../../data/config/ServerConfigRepository';
 import { DownloadManager, DownloadTask } from '../../data/download/DownloadManager';
 import { localized } from '../../common/Localization';
+import { EmptyStateView, PageTopBar } from '../../common/UiComponents';
 
 @Component
 export struct DownloadManagerPage {
@@ -62,54 +63,24 @@ export struct DownloadManagerPage {
   build() {
     NavDestination() {
       Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          Button() {
-            Image($r('app.media.icon_chevron_left'))
-              .width(21)
-              .height(21)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_primary'))
+        PageTopBar({
+          title: localized('下载管理'),
+          subtitle: `${localized('已下载')} ${this.completedCount} ${localized('项', 'items')}`,
+          backAccessibilityText: localized('返回已下载'),
+          onBack: (): void => {
+            this.pathStack.pop();
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor($r('app.color.surface'))
-          .border({ width: 1, color: $r('app.color.divider') })
-          .accessibilityText(localized('返回已下载'))
-          .onClick(() => this.pathStack.pop())
-
-          Text(localized('下载管理'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .layoutWeight(1)
-
-          Text(`${this.completedCount} ${localized('项')}`)
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(13)
-            .fontColor($r('app.color.text_tertiary'))
-        }
-        .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
+        })
+          .padding({ left: 16, right: 16, top: 4 })
 
         if (this.tasks.length === 0) {
-          Column({ space: 10 }) {
-            Text(localized('暂无下载任务'))
-              .copyOption(CopyOptions.LocalDevice)
-              .fontSize(16)
-              .fontColor($r('app.color.text_secondary'))
-            Text(localized('开始下载后，这里会显示实时进度。'))
-              .copyOption(CopyOptions.LocalDevice)
-              .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
+          EmptyStateView({
+            icon: $r('app.media.icon_download'),
+            title: localized('暂无下载任务'),
+            description: localized('开始下载后，这里会显示实时进度。')
+          })
         } else {
-          List({ space: 10 }) {
+          List({ space: 12 }) {
             ForEach(this.tasks, (task: DownloadTask) => {
               ListItem() {
                 this.taskRow(task)
@@ -118,13 +89,14 @@ export struct DownloadManagerPage {
           }
           .width('100%')
           .layoutWeight(1)
-          .scrollBar(BarState.Auto)
+          .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
-          .padding({ left: 16, right: 16, bottom: 20 })
+          .padding({ left: 16, right: 16, top: 2, bottom: 24 })
         }
       }
       .width('100%')
       .height('100%')
+      .constraintSize({ maxWidth: 820 })
       .backgroundColor($r('app.color.page_background'))
     }
     .hideTitleBar(true)
@@ -133,8 +105,8 @@ export struct DownloadManagerPage {
 
   @Builder
   private taskRow(task: DownloadTask) {
-    Column({ space: 9 }) {
-      Row() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
         Text(task.title)
           .copyOption(CopyOptions.LocalDevice)
           .fontSize(15)
@@ -144,12 +116,15 @@ export struct DownloadManagerPage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Text(this.statusText(task))
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
-          .fontColor(task.status === 'failed' ?
-            $r('app.color.error') : $r('app.color.text_secondary'))
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.statusBadgeTextColor(task))
+          .padding({ left: 9, right: 9, top: 3.5, bottom: 3.5 })
+          .backgroundColor(this.statusBadgeBgColor(task))
+          .borderRadius(99)
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       if (task.status === 'downloading' || task.status === 'queued') {
         Progress({ value: task.completedPages, total: Math.max(task.totalPages, 1), type: ProgressType.Linear })
@@ -157,32 +132,70 @@ export struct DownloadManagerPage {
           .height(6)
           .color($r('app.color.accent'))
           .backgroundColor($r('app.color.surface_muted'))
-        Text(`${task.completedPages}/${task.totalPages} ${localized('页', 'pages')}`)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
+        Row() {
+          Text(`${task.completedPages}/${task.totalPages} ${localized('页', 'pages')}`)
+            .copyOption(CopyOptions.LocalDevice)
+            .fontSize(12)
+            .fontColor($r('app.color.text_tertiary'))
+            .layoutWeight(1)
+          Text(`${Math.round(task.completedPages / Math.max(task.totalPages, 1) * 100)}%`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.accent_text'))
+        }
+        .width('100%')
       } else if (task.status === 'failed') {
         Text(task.errorMessage)
           .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
+          .fontSize(12.5)
+          .lineHeight(18)
           .fontColor($r('app.color.error'))
-          .maxLines(2)
+          .maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
+          .padding(10)
+          .backgroundColor($r('app.color.error_soft'))
+          .borderRadius(10)
       } else {
         Text(`${task.totalPages} ${localized('页', 'pages')} · ${localized('下载完成')}`)
           .copyOption(CopyOptions.LocalDevice)
           .fontSize(12)
-          .fontColor($r('app.color.text_secondary'))
+          .fontColor($r('app.color.success'))
           .width('100%')
       }
     }
     .width('100%')
-    .padding(14)
+    .padding(15)
     .backgroundColor($r('app.color.surface'))
-    .borderRadius(14)
-    .border({ width: 1, color: $r('app.color.divider') })
+    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+  }
+
+  private statusBadgeTextColor(task: DownloadTask): ResourceColor {
+    if (task.status === 'failed') {
+      return $r('app.color.error');
+    }
+    if (task.status === 'completed') {
+      return $r('app.color.success');
+    }
+    if (task.status === 'queued') {
+      return $r('app.color.warning');
+    }
+    return $r('app.color.accent_text');
+  }
+
+  private statusBadgeBgColor(task: DownloadTask): ResourceColor {
+    if (task.status === 'failed') {
+      return $r('app.color.error_soft');
+    }
+    if (task.status === 'completed') {
+      return $r('app.color.success_soft');
+    }
+    if (task.status === 'queued') {
+      return $r('app.color.warning_soft');
+    }
+    return $r('app.color.accent_soft');
   }
 
   private statusText(task: DownloadTask): string {

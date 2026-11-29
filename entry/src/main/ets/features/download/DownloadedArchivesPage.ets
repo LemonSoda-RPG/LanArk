@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { ImageDiskCache } from '../../data/cache/ImageDiskCache';
+import { DecodedImageResult, ImageDownsampler } from '../../data/image/ImageDownsampler';
 import { OfflineArchiveCache, OfflineArchiveRecord } from '../../data/cache/OfflineArchiveCache';
 import { LanraragiApiClient } from '../../data/network/LanraragiApiClient';
 import { ServerConfigRepository } from '../../data/config/ServerConfigRepository';
@@ -12,6 +13,7 @@ import { DownloadManager } from '../../data/download/DownloadManager';
 import { OfflineProgressRepository } from '../../data/download/OfflineProgressRepository';
 import { ArchiveItem, ReaderRouteParams, ServerConfig } from '../../domain/model/LanraragiModels';
 import { localized } from '../../common/Localization';
+import { EmptyStateView, PageTopBar } from '../../common/UiComponents';
 
 interface OfflineDeleteDialogResult {
   index: number;
@@ -27,11 +29,22 @@ struct DownloadedCoverView {
   cropCover: boolean = true;
   @State private cover: image.PixelMap | undefined = undefined;
   @State private isLoading: boolean = false;
+  @StorageProp('lanarkLastUpdatedCoverId') @Watch('onGlobalCoverUpdated')
+  private lastUpdatedCoverId: string = '';
   // Set when the component is destroyed; a decode still awaiting at that point
   // would otherwise assign `cover` after the only release ran.
   private destroyed: boolean = false;
 
   aboutToAppear(): void {
+    this.loadCover();
+  }
+
+  private onGlobalCoverUpdated(): void {
+    if (this.destroyed || this.archiveId.length === 0 ||
+      !this.lastUpdatedCoverId.startsWith(`${this.archiveId}:`)) {
+      return;
+    }
+    this.releaseCover();
     this.loadCover();
   }
 
@@ -54,6 +67,7 @@ struct DownloadedCoverView {
           .width('100%')
           .height('100%')
           .objectFit(this.cropCover ? ImageFit.Cover : ImageFit.Contain)
+          .interpolation(ImageInterpolation.Medium)
       } else {
         Text(this.fileExtension.toUpperCase())
           .copyOption(CopyOptions.LocalDevice)
@@ -69,10 +83,10 @@ struct DownloadedCoverView {
         }
       }
     }
-    .width(68)
-    .height(92)
+    .width(72)
+    .height(100)
     .backgroundColor($r('app.color.surface_muted'))
-    .borderRadius(10)
+    .borderRadius(12)
     .clip(true)
   }
 
@@ -98,17 +112,21 @@ struct DownloadedCoverView {
       }
       const source: image.ImageSource = image.createImageSource(buffer);
       try {
-        const info: image.ImageInfo = await source.getImageInfo();
-        let targetWidth: number = Math.min(Math.max(info.size.width, 1), 480);
-        let targetHeight: number = info.size.width > 0 ?
-          Math.max(Math.round(info.size.height * targetWidth / info.size.width), 1) : 720;
-        if (targetHeight > 720) {
-          targetWidth = Math.max(Math.round(targetWidth * 720 / targetHeight), 1);
-          targetHeight = 720;
+        let decoded: image.PixelMap | undefined = undefined;
+        if (shouldCache) {
+          const info: image.ImageInfo = await source.getImageInfo();
+          if (this.destroyed) {
+            return;
+          }
+          const result: DecodedImageResult | undefined =
+            await ImageDownsampler.decodeCover(source, info, (): boolean => this.destroyed);
+          if (result === undefined) {
+            return;
+          }
+          decoded = result.pixelMap;
+        } else {
+          decoded = await source.createPixelMap();
         }
-        const decoded: image.PixelMap = await source.createPixelMap({
-          desiredSize: { width: targetWidth, height: targetHeight }
-        });
         if (this.destroyed) {
           // aboutToBeDeleted already ran, so releasing here is the last chance.
           decoded.release().catch(() => {});
@@ -202,61 +220,33 @@ export struct DownloadedArchivesPage {
   build() {
     NavDestination() {
       Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          Button() {
-            Image($r('app.media.icon_chevron_left'))
-              .width(21)
-              .height(21)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_primary'))
+        PageTopBar({
+          title: localized('已下载'),
+          subtitle: this.records.length > 0 ?
+            `${this.records.length} ${localized('项', 'items')}` : '',
+          backAccessibilityText: localized('返回档案库'),
+          onBack: (): void => {
+            this.pathStack.pop();
+          },
+          actionLabel: localized('下载管理'),
+          onAction: (): void => {
+            this.pathStack.pushPath({ name: 'DownloadManager', param: new Object() });
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor($r('app.color.surface'))
-          .border({ width: 1, color: $r('app.color.divider') })
-          .accessibilityText(localized('返回档案库'))
-          .onClick(() => this.pathStack.pop())
-
-          Text(localized('已下载'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .layoutWeight(1)
-
-          Button(localized('下载管理'))
-            .height(38)
-            .fontSize(13)
-            .fontColor($r('app.color.accent_text'))
-            .backgroundColor($r('app.color.accent_soft'))
-            .borderRadius(19)
-            .onClick(() => {
-              this.pathStack.pushPath({ name: 'DownloadManager', param: new Object() });
-            })
-        }
-        .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
+        })
+          .padding({ left: 16, right: 16, top: 4 })
 
         if (this.records.length === 0) {
-          Column({ space: 10 }) {
-            Text(localized('没有已下载档案'))
-              .copyOption(CopyOptions.LocalDevice)
-              .fontSize(16)
-              .fontColor($r('app.color.text_secondary'))
-            Text(localized('在档案信息中点击下载，即可在无网络时阅读。'))
-              .copyOption(CopyOptions.LocalDevice)
-              .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
-              .textAlign(TextAlign.Center)
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .padding(24)
+          EmptyStateView({
+            icon: $r('app.media.icon_download'),
+            title: localized('没有已下载档案'),
+            description: localized('在档案信息中点击下载，即可在无网络时阅读。'),
+            actionLabel: localized('下载管理'),
+            onAction: (): void => {
+              this.pathStack.pushPath({ name: 'DownloadManager', param: new Object() });
+            }
+          })
         } else {
-          List({ space: 10 }) {
+          List({ space: 12 }) {
             // Only visible rows are built. Each row decodes a cover, so ForEach
             // used to decode every offline archive before the first frame.
             LazyForEach(this.recordDataSource, (record: OfflineArchiveRecord) => {
@@ -274,21 +264,25 @@ export struct DownloadedArchivesPage {
                   )
                 });
               })
-            }, (record: OfflineArchiveRecord) => `offline-${record.archive.id}`)
+            }, (record: OfflineArchiveRecord) => `offline-${record.archive.id}-${record.archive.progress}`)
           }
           .cachedCount(6)
           .width('100%')
           .layoutWeight(1)
-          .scrollBar(BarState.Auto)
+          .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
-          .padding({ left: 16, right: 16, bottom: 20 })
+          .padding({ left: 16, right: 16, top: 2, bottom: 24 })
         }
       }
       .width('100%')
       .height('100%')
+      .constraintSize({ maxWidth: 880 })
       .backgroundColor($r('app.color.page_background'))
     }
     .hideTitleBar(true)
+    .onShown(() => {
+      this.refresh();
+    })
     .backgroundColor($r('app.color.page_background'))
   }
 
@@ -303,39 +297,80 @@ export struct DownloadedArchivesPage {
         cropCover: this.coverCrop
       })
 
-      Column({ space: 6 }) {
+      Column({ space: 7 }) {
         Text(record.archive.title)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(16)
+          .fontSize(15.5)
+          .lineHeight(21)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
-        Text(`${record.pages.length} ${localized('页', 'pages')} · ${localized('可离线阅读')}`)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(13)
-          .fontColor($r('app.color.text_secondary'))
+          .hitTestBehavior(HitTestMode.None)
+
+        Row({ space: 6 }) {
+          Text(localized('已离线'))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.success'))
+            .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+            .backgroundColor($r('app.color.success_soft'))
+            .borderRadius(99)
+            .hitTestBehavior(HitTestMode.None)
+
+          Text(`${record.pages.length} ${localized('页', 'pages')} · ${record.archive.progressText}`)
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
+
+        if (record.archive.progress > 0 && record.archive.pageCount > 0) {
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width('100%')
+              .height(4)
+              .backgroundColor($r('app.color.surface_muted'))
+              .borderRadius(2)
+            Row()
+              .width(`${Math.min(record.archive.progressRatio * 100, 100)}%`)
+              .height(4)
+              .backgroundColor(record.archive.readingState === 2 ?
+                $r('app.color.success') : $r('app.color.accent'))
+              .borderRadius(2)
+          }
           .width('100%')
+          .height(4)
+        }
       }
       .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
-      Button(localized('删除本地下载'))
-        .height(38)
-        .fontSize(12)
-        .fontColor($r('app.color.error'))
-        .backgroundColor($r('app.color.error_soft'))
-        .borderRadius(19)
-        .enabled(this.deletingArchiveId.length === 0)
-        .onClick(() => {
-          this.confirmDelete(record);
-        })
+      Button({ type: ButtonType.Circle }) {
+        Image($r('app.media.icon_trash'))
+          .width(18)
+          .height(18)
+          .renderMode(ImageRenderMode.Template)
+          .fillColor($r('app.color.error'))
+      }
+      .width(38)
+      .height(38)
+      .backgroundColor($r('app.color.error_soft'))
+      .enabled(this.deletingArchiveId.length === 0)
+      .accessibilityText(localized('删除本地下载'))
+      .onClick(() => {
+        this.confirmDelete(record);
+      })
     }
     .width('100%')
     .padding(12)
     .backgroundColor($r('app.color.surface'))
-    .borderRadius(14)
-    .border({ width: 1, color: $r('app.color.divider') })
+    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
   }
 
   private async confirmDelete(record: OfflineArchiveRecord): Promise<void> {

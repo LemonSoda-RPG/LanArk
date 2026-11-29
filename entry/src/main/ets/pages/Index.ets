@@ -31,9 +31,15 @@ import { LibraryProgressOverlayRepository } from '../data/cache/LibraryProgressO
 import { gridColumnsForWidth } from '../common/GridColumns';
 import { archiveRowKey } from '../features/library/ArchiveRowKey';
 import { ArchiveCoverView } from '../features/library/ArchiveCoverView';
+import {
+  ArchiveGridCard,
+  ArchiveNewBadge,
+  ArchiveProgressText
+} from '../features/library/ArchiveGridCard';
 import { RandomArchivesPage } from '../features/library/RandomArchivesPage';
 import { AppLog } from '../data/log/AppLog';
 import { describeUserFacingError, localized } from '../common/Localization';
+import { EmptyStateView } from '../common/UiComponents';
 
 /**
  * What to ask for when the server's page size is unknown.
@@ -132,43 +138,6 @@ class ArchiveDataSource implements IDataSource {
   }
 }
 
-@Component
-struct ArchiveProgressText {
-  @ObjectLink archive: ArchiveItem;
-  fontSize: number = 11;
-
-  build() {
-    Text(`${this.archive.pageCount} ${localized('页', 'pages')} · ${this.archive.progressText}`)
-      .copyOption(CopyOptions.LocalDevice)
-      .fontSize(this.fontSize)
-      .fontColor($r('app.color.text_secondary'))
-      .width('100%')
-      .hitTestBehavior(HitTestMode.None)
-  }
-}
-
-@Component
-struct ArchiveNewBadge {
-  @ObjectLink archive: ArchiveItem;
-  marginTop: number = 0;
-  marginRight: number = 0;
-
-  build() {
-    if (this.archive.displayAsNew) {
-      Text('NEW')
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(10)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Color.White)
-        .padding({ left: 6, right: 6, top: 3, bottom: 3 })
-        .backgroundColor($r('app.color.new_badge'))
-        .borderRadius(6)
-        .margin({ top: this.marginTop, right: this.marginRight })
-        .hitTestBehavior(HitTestMode.None)
-    }
-  }
-}
-
 @Entry
 @Component
 struct Index {
@@ -241,6 +210,10 @@ struct Index {
   // Kept apart from `isLoadingMore`: the fetch may be running while the
   // indicator is deliberately still hidden.
   @State private showLoadingIndicator: boolean = false;
+  @State private isHeaderHidden: boolean = false;
+  private gridScroller: Scroller = new Scroller();
+  private listScroller: Scroller = new Scroller();
+  private scrollDeltaAccumulator: number = 0;
   private indicatorDelayTimer: number = -1;
   // The server pages by its own `archives_per_page`, so the client asks for that
   // many instead of trying to override it.
@@ -415,364 +388,609 @@ struct Index {
 
   @Builder
   private connectedPage() {
-    Column({ space: 8 }) {
-      if (this.isSearchMode) {
-        Row({ space: 8 }) {
-          Button() {
-            Image($r('app.media.icon_chevron_left'))
-              .width(20)
-              .height(20)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_primary'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.surface'))
-            .border({ width: 1, color: $r('app.color.divider') })
-            .accessibilityText(localized('退出搜索'))
-            .onClick(() => {
-              this.exitSearchMode();
-            })
-
-          Row({ space: 6 }) {
-            Image($r('app.media.icon_search'))
-              .width(18)
-              .height(18)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_tertiary'))
-
-            TextInput({
-              placeholder: $r('app.string.search_placeholder'),
-              text: this.searchText
-            })
-              .defaultFocus(true)
-              .type(InputType.Normal)
-              .enterKeyType(EnterKeyType.Search)
-              .fontColor($r('app.color.text_primary'))
-              .placeholderColor($r('app.color.text_tertiary'))
-              .backgroundColor(Color.Transparent)
-              .layoutWeight(1)
-              .onChange((value: string) => {
-                this.searchText = value;
-                this.scheduleArchiveFilter();
-              })
-          }
-          .height(40)
-          .padding({ left: 12, right: 8 })
-          .layoutWeight(1)
-          .backgroundColor($r('app.color.surface'))
-          .border({ width: 1, color: $r('app.color.divider') })
-          .borderRadius(20)
-        }
-        .width('100%')
-      } else {
-        Row({ space: 8 }) {
-          // The server reports how many archives the listing holds, so show that
-          // rather than how many pages have been fetched: the count describes
-          // the library, not the scroll position.
-          Text(`${this.selectedCategoryId.length === 0 ? localized('全部') : this.selectedCategoryName} · ${this.totalCount}`)
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_secondary'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Stack({ alignContent: Alignment.Bottom }) {
+      // Main viewport: full-height scrollable content layered beneath a floating
+      // fade-out top header and top-edge gradient scrim.
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
+          if (this.isLibraryLoading) {
+            Column({ space: 14 }) {
+              LoadingProgress()
+                .width(36)
+                .height(36)
+                .color($r('app.color.accent'))
+              Text($r('app.string.loading_library'))
+                .copyOption(CopyOptions.LocalDevice)
+                .fontSize(14)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .justifyContent(FlexAlign.Center)
+            .width('100%')
             .layoutWeight(1)
-
-          if (this.isLibraryRefreshing) {
-            LoadingProgress()
-              .width(18)
-              .height(18)
-              .accessibilityText(localized('正在刷新档案库'))
-          }
-
-          Button() {
-            Image($r('app.media.icon_search'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_secondary'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.surface'))
-            .border({ width: 1, color: $r('app.color.divider') })
-            .accessibilityText(localized('搜索档案'))
-            .onClick(() => {
-              this.enterSearchMode();
-            })
-
-          Button() {
-            Image($r('app.media.icon_history'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_secondary'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.surface'))
-            .border({ width: 1, color: $r('app.color.divider') })
-            .accessibilityText(localized('观看历史'))
-            .onClick(() => {
-              this.pathStack.pushPath({
-                name: 'History',
-                param: new Object()
-              });
-            })
-
-          Button() {
-            Image($r('app.media.icon_category'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor(this.selectedCategoryId.length > 0 ?
-                $r('app.color.accent_text') : $r('app.color.text_secondary'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor(this.selectedCategoryId.length > 0 ?
-              $r('app.color.accent_soft') : $r('app.color.surface'))
-            .border({ width: 1, color: $r('app.color.divider') })
-            .accessibilityText(`${localized('选择分类')}，${localized('当前为', 'current')}: ${this.selectedCategoryName}`)
-            .onClick(() => {
-              this.isSortPopupVisible = false;
-              this.isCategoryPopupVisible = !this.isCategoryPopupVisible;
-            })
-            .bindPopup(this.isCategoryPopupVisible, {
-              builder: this.categoryPopup,
-              placement: Placement.BottomRight,
-              popupColor: $r('app.color.surface'),
-              enableArrow: true,
-              autoCancel: true,
-              onStateChange: (event: PopupStateChangeParam) => {
-                this.isCategoryPopupVisible = event.isVisible;
+            .padding({ top: this.libraryHeaderTopInset(), bottom: 72 })
+          } else if (this.serverUrl.length === 0) {
+            EmptyStateView({
+              icon: $r('app.media.icon_server'),
+              title: localized('欢迎使用 LanArk'),
+              description: localized('请先在设置中配置服务器，然后点击刷新获取档案索引'),
+              actionLabel: localized('前往配置服务器'),
+              onAction: (): void => {
+                this.pathStack.pushPath({ name: 'Settings', param: new Object() });
               }
             })
-
-          Button() {
-            Image($r('app.media.icon_random'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.accent_text'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.accent_soft'))
-            .accessibilityText(localized('随机档案'))
-            .onClick(() => {
-              this.pathStack.pushPath({
-                name: 'RandomArchives',
-                param: new Object()
-              });
-            })
-
-          Button() {
-            Image($r('app.media.icon_sort'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.accent_text'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.accent_soft'))
-            .accessibilityText(`${localized('排序')}，${localized('当前为', 'current')}: ${this.sortModeLabel()}, ${localized(this.sortAscending ? '升序' : '降序')}`)
-            .onClick(() => {
-              this.isCategoryPopupVisible = false;
-              this.isSortPopupVisible = !this.isSortPopupVisible;
-            })
-            .bindPopup(this.isSortPopupVisible, {
-              builder: this.sortPopup,
-              placement: Placement.BottomRight,
-              popupColor: $r('app.color.surface'),
-              enableArrow: true,
-              autoCancel: true,
-              onStateChange: (event: PopupStateChangeParam) => {
-                this.isSortPopupVisible = event.isVisible;
+              .padding({ top: this.libraryHeaderTopInset() })
+          } else if (this.libraryError.length > 0) {
+            EmptyStateView({
+              icon: $r('app.media.icon_info'),
+              title: localized('档案索引加载失败'),
+              description: this.libraryError,
+              isError: true,
+              actionLabel: localized('重试'),
+              onAction: (): void => {
+                this.reloadLibrary();
+              },
+              secondaryActionLabel: localized('设置'),
+              onSecondaryAction: (): void => {
+                this.pathStack.pushPath({ name: 'Settings', param: new Object() });
               }
             })
-
-          Button() {
-            Image($r('app.media.icon_refresh'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.accent_text'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .enabled(!this.isLibraryLoading && !this.isLibraryRefreshing)
-            .backgroundColor($r('app.color.accent_soft'))
-            .accessibilityText(localized('刷新档案库'))
-            .onClick(() => {
-              this.reloadLibrary();
+              .padding({ top: this.libraryHeaderTopInset() })
+          } else if (this.visibleArchiveCount === 0) {
+            EmptyStateView({
+              icon: this.isSearchMode ? $r('app.media.icon_search') : $r('app.media.icon_category'),
+              title: localized('没有找到档案', 'No archives found'),
+              description: this.isSearchMode ?
+                localized('换一个标题或标签关键词试试', 'Try another title or tag keyword') :
+                localized('尝试切换分类或点击右上角刷新档案库', 'Try another category or tap Refresh to update the library'),
+              actionLabel: this.isSearchMode ? localized('退出搜索') : localized('刷新档案库'),
+              onAction: (): void => {
+                if (this.isSearchMode) {
+                  this.exitSearchMode();
+                } else {
+                  this.reloadLibrary();
+                }
+              }
             })
+              .padding({ top: this.libraryHeaderTopInset() })
+          } else {
+            if (this.gridLayout) {
+              Stack({ alignContent: Alignment.Bottom }) {
+                Grid(this.gridScroller) {
+                  LazyForEach(this.archiveDataSource, (archive: ArchiveItem) => {
+                    GridItem() {
+                      ArchiveGridCard({
+                        archive: archive,
+                        coverCrop: this.coverCrop,
+                        serverUrl: this.serverUrl,
+                        apiKey: this.apiKey
+                      })
+                    }
+                    .onClick(() => {
+                      this.openArchiveReader(archive);
+                    })
+                  }, (archive: ArchiveItem) => archiveRowKey(archive, 'grid'))
+                }
+                .columnsTemplate(this.gridColumnsTemplate())
+                .columnsGap(12)
+                .rowsGap(12)
+                .padding({
+                  top: this.libraryHeaderTopInset(),
+                  bottom: this.isSearchMode ? 24 : 104
+                })
+                .width('100%')
+                .layoutWeight(1)
+                .cachedCount(6)
+                .edgeEffect(EdgeEffect.Spring)
+                .scrollBar(BarState.Off)
+                .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
+                  this.handleLibraryScroll(scrollOffset, this.gridScroller);
+                })
+                .onReachEnd(() => {
+                  this.loadNextPage();
+                })
+                .onAreaChange((oldValue: Area, newValue: Area) => {
+                  if (typeof newValue.width === 'number' && newValue.width > 0) {
+                    this.updateLibraryContentWidthVp(newValue.width);
+                  }
+                })
 
-          Button() {
-            Image($r('app.media.icon_settings'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_secondary'))
-          }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.surface'))
-            .border({ width: 1, color: $r('app.color.divider') })
-            .accessibilityText(localized('应用设置'))
-            .onClick(() => {
-              this.pathStack.pushPath({
-                name: 'Settings',
-                param: new Object()
-              });
-            })
+                if (this.showLoadingIndicator) {
+                  this.loadingMoreIndicator()
+                }
+              }
+              .width('100%')
+              .layoutWeight(1)
+            } else {
+              Stack({ alignContent: Alignment.Bottom }) {
+                List({ space: 12, scroller: this.listScroller }) {
+                  LazyForEach(this.archiveDataSource, (archive: ArchiveItem) => {
+                    ListItem() {
+                      this.archiveRow(archive)
+                    }
+                    .onClick(() => {
+                      this.openArchiveReader(archive);
+                    })
+                  }, (archive: ArchiveItem) => archiveRowKey(archive))
+                }
+                .padding({
+                  top: this.libraryHeaderTopInset(),
+                  bottom: this.isSearchMode ? 24 : 104
+                })
+                .width('100%')
+                .layoutWeight(1)
+                .cachedCount(8)
+                .edgeEffect(EdgeEffect.Spring)
+                .scrollBar(BarState.Off)
+                .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
+                  this.handleLibraryScroll(scrollOffset, this.listScroller);
+                })
+                .onReachEnd(() => {
+                  this.loadNextPage();
+                })
 
-          Button() {
-            Image($r('app.media.icon_download'))
-              .width(19)
-              .height(19)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_secondary'))
+                if (this.showLoadingIndicator) {
+                  this.loadingMoreIndicator()
+                }
+              }
+              .width('100%')
+              .layoutWeight(1)
+            }
           }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor($r('app.color.surface'))
-            .border({ width: 1, color: $r('app.color.divider') })
-            .accessibilityText(localized('已下载'))
-            .onClick(() => {
-              this.pathStack.pushPath({
-                name: 'DownloadedArchives',
-                param: new Object()
-              });
-            })
         }
         .width('100%')
-      }
+        .height('100%')
+        .constraintSize({ maxWidth: 1400 })
+        .padding({ left: 16, right: 16 })
 
-      if (this.libraryNotice.length > 0) {
-        Text(this.libraryNotice)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
-          .fontColor($r('app.color.text_secondary'))
+        // Smooth top-edge fade gradient: dissolves scrolling covers cleanly into
+        // the background instead of a hard clip edge, and deepens when the
+        // floating header is visible.
+        Row()
           .width('100%')
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.surface_muted'))
-          .borderRadius(10)
-      }
+          .height(this.isHeaderHidden && !this.isSearchMode ?
+            64 : this.libraryHeaderTopInset() + 22)
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: this.isHeaderHidden && !this.isSearchMode ? [
+              [$r('app.color.page_background'), 0.0],
+              [$r('app.color.page_bg_fade_strong'), 0.35],
+              [$r('app.color.page_bg_fade_mid'), 0.68],
+              [$r('app.color.page_bg_fade_zero'), 1.0]
+            ] : [
+              [$r('app.color.page_background'), 0.0],
+              [$r('app.color.page_background'), 0.56],
+              [$r('app.color.page_bg_fade_strong'), 0.78],
+              [$r('app.color.page_bg_fade_zero'), 1.0]
+            ]
+          })
+          .animation({ duration: 240, curve: Curve.EaseOut })
+          .hitTestBehavior(HitTestMode.None)
 
-      if (this.isLibraryLoading) {
-        Column({ space: 12 }) {
-          LoadingProgress()
-            .width(32)
-            .height(32)
-          Text($r('app.string.loading_library'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(15)
-            .fontColor($r('app.color.text_secondary'))
+        // Floating top bar that smoothly fades out on upward scroll and fades
+        // back in as soon as the user scrolls down or reaches the top.
+        Column({ space: 10 }) {
+          if (this.isSearchMode) {
+            Row({ space: 10 }) {
+              Button({ type: ButtonType.Circle }) {
+                Image($r('app.media.icon_chevron_left'))
+                  .width(20)
+                  .height(20)
+                  .renderMode(ImageRenderMode.Template)
+                  .fillColor($r('app.color.text_primary'))
+              }
+              .width(40)
+              .height(40)
+              .backgroundColor($r('app.color.surface'))
+              .border({ width: 0.5, color: $r('app.color.card_border') })
+              .shadow({ radius: 10, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+              .accessibilityText(localized('退出搜索'))
+              .onClick(() => {
+                this.exitSearchMode();
+              })
+
+              Row({ space: 8 }) {
+                Image($r('app.media.icon_search'))
+                  .width(18)
+                  .height(18)
+                  .renderMode(ImageRenderMode.Template)
+                  .fillColor($r('app.color.accent'))
+
+                TextInput({
+                  placeholder: $r('app.string.search_placeholder'),
+                  text: this.searchText
+                })
+                  .defaultFocus(true)
+                  .type(InputType.Normal)
+                  .enterKeyType(EnterKeyType.Search)
+                  .fontSize(15)
+                  .fontColor($r('app.color.text_primary'))
+                  .placeholderColor($r('app.color.text_tertiary'))
+                  .backgroundColor(Color.Transparent)
+                  .layoutWeight(1)
+                  .onChange((value: string) => {
+                    this.searchText = value;
+                    this.scheduleArchiveFilter();
+                  })
+
+                if (this.searchText.length > 0) {
+                  Button({ type: ButtonType.Circle }) {
+                    Text('×')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.text_secondary'))
+                  }
+                  .width(26)
+                  .height(26)
+                  .backgroundColor($r('app.color.surface_muted'))
+                  .accessibilityText(localized('清除'))
+                  .onClick(() => {
+                    this.searchText = '';
+                    this.scheduleArchiveFilter();
+                  })
+                }
+              }
+              .height(42)
+              .padding({ left: 14, right: 10 })
+              .layoutWeight(1)
+              .backgroundColor($r('app.color.surface'))
+              .border({ width: 0.5, color: $r('app.color.card_border') })
+              .shadow({ radius: 12, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+              .borderRadius(21)
+            }
+            .width('100%')
+            .padding({ top: 4 })
+          } else {
+            Column({ space: 10 }) {
+              // Primary HarmonyOS NEXT header: spacious brand/title + 3 clean icon actions.
+              Row({ space: 10 }) {
+                Row({ space: 8 }) {
+                  Text(this.selectedCategoryId.length === 0 ?
+                    'LanArk' : this.selectedCategoryName)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .fontSize(24)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor($r('app.color.text_primary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '68%' })
+
+                  if (this.totalCount > 0) {
+                    Text(`${this.totalCount}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.accent_text'))
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .backgroundColor($r('app.color.accent_soft'))
+                      .borderRadius(99)
+                  }
+
+                  if (this.isLibraryRefreshing) {
+                    LoadingProgress()
+                      .width(18)
+                      .height(18)
+                      .color($r('app.color.accent'))
+                      .accessibilityText(localized('正在刷新档案库'))
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(VerticalAlign.Center)
+
+                Button({ type: ButtonType.Circle }) {
+                  Image($r('app.media.icon_search'))
+                    .width(19)
+                    .height(19)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor($r('app.color.text_primary'))
+                }
+                .width(38)
+                .height(38)
+                .backgroundColor($r('app.color.surface'))
+                .border({ width: 0.5, color: $r('app.color.card_border') })
+                .shadow({ radius: 10, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+                .accessibilityText(localized('搜索档案'))
+                .onClick(() => {
+                  this.enterSearchMode();
+                })
+
+                Button({ type: ButtonType.Circle }) {
+                  Image($r('app.media.icon_refresh'))
+                    .width(18)
+                    .height(18)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor(this.isLibraryLoading || this.isLibraryRefreshing ?
+                      $r('app.color.text_tertiary') : $r('app.color.text_primary'))
+                }
+                .width(38)
+                .height(38)
+                .enabled(!this.isLibraryLoading && !this.isLibraryRefreshing)
+                .backgroundColor($r('app.color.surface'))
+                .border({ width: 0.5, color: $r('app.color.card_border') })
+                .shadow({ radius: 10, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+                .accessibilityText(localized('刷新档案库'))
+                .onClick(() => {
+                  this.reloadLibrary();
+                })
+
+                Button({ type: ButtonType.Circle }) {
+                  Image($r('app.media.icon_settings'))
+                    .width(19)
+                    .height(19)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor($r('app.color.text_primary'))
+                }
+                .width(38)
+                .height(38)
+                .backgroundColor($r('app.color.surface'))
+                .border({ width: 0.5, color: $r('app.color.card_border') })
+                .shadow({ radius: 10, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+                .accessibilityText(localized('应用设置'))
+                .onClick(() => {
+                  this.pathStack.pushPath({
+                    name: 'Settings',
+                    param: new Object()
+                  });
+                })
+              }
+              .width('100%')
+              .padding({ top: 4 })
+
+              // Secondary compact filter & view-mode capsule bar.
+              Row({ space: 8 }) {
+                Row({ space: 6 }) {
+                  Image($r('app.media.icon_category'))
+                    .width(15)
+                    .height(15)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor(this.selectedCategoryId.length > 0 ?
+                      $r('app.color.accent_text') : $r('app.color.text_secondary'))
+                  Text(this.selectedCategoryId.length === 0 ?
+                    localized('全部') : this.selectedCategoryName)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.selectedCategoryId.length > 0 ?
+                      $r('app.color.accent_text') : $r('app.color.text_primary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 112 })
+                }
+                .height(34)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(17)
+                .backgroundColor(this.selectedCategoryId.length > 0 ?
+                  $r('app.color.accent_soft') : $r('app.color.surface'))
+                .border({ width: 0.5, color: $r('app.color.card_border') })
+                .shadow({ radius: 8, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+                .accessibilityText(`${localized('选择分类')}，${localized('当前为', 'current')}: ${this.selectedCategoryName}`)
+                .onClick(() => {
+                  this.isSortPopupVisible = false;
+                  this.isCategoryPopupVisible = !this.isCategoryPopupVisible;
+                })
+                .bindPopup(this.isCategoryPopupVisible, {
+                  builder: this.categoryPopup,
+                  placement: Placement.BottomLeft,
+                  popupColor: $r('app.color.surface'),
+                  enableArrow: true,
+                  autoCancel: true,
+                  onStateChange: (event: PopupStateChangeParam) => {
+                    this.isCategoryPopupVisible = event.isVisible;
+                  }
+                })
+
+                Row({ space: 5 }) {
+                  Image($r('app.media.icon_sort'))
+                    .width(15)
+                    .height(15)
+                    .renderMode(ImageRenderMode.Template)
+                    .fillColor($r('app.color.text_secondary'))
+                  Text(`${this.sortModeLabel()} ${this.sortAscending ? '↑' : '↓'}`)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_primary'))
+                    .maxLines(1)
+                }
+                .height(34)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(17)
+                .backgroundColor($r('app.color.surface'))
+                .border({ width: 0.5, color: $r('app.color.card_border') })
+                .shadow({ radius: 8, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 2 })
+                .accessibilityText(`${localized('排序')}，${localized('当前为', 'current')}: ${this.sortModeLabel()}, ${localized(this.sortAscending ? '升序' : '降序')}`)
+                .onClick(() => {
+                  this.isCategoryPopupVisible = false;
+                  this.isSortPopupVisible = !this.isSortPopupVisible;
+                })
+                .bindPopup(this.isSortPopupVisible, {
+                  builder: this.sortPopup,
+                  placement: Placement.BottomLeft,
+                  popupColor: $r('app.color.surface'),
+                  enableArrow: true,
+                  autoCancel: true,
+                  onStateChange: (event: PopupStateChangeParam) => {
+                    this.isSortPopupVisible = event.isVisible;
+                  }
+                })
+
+                Blank()
+
+                Row({ space: 4 }) {
+                  Text(this.gridLayout ? localized('网格') : localized('列表'))
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_secondary'))
+                }
+                .height(34)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(17)
+                .backgroundColor($r('app.color.surface_muted'))
+                .accessibilityText(localized('切换网格或列表视图'))
+                .onClick(() => {
+                  this.gridLayout = !this.gridLayout;
+                  this.isHeaderHidden = false;
+                  this.saveLibrarySettings();
+                })
+              }
+              .width('100%')
+            }
+            .width('100%')
+          }
+
+          if (this.libraryNotice.length > 0) {
+            Row({ space: 8 }) {
+              Image($r('app.media.icon_info'))
+                .width(15)
+                .height(15)
+                .renderMode(ImageRenderMode.Template)
+                .fillColor($r('app.color.accent_text'))
+              Text(this.libraryNotice)
+                .copyOption(CopyOptions.LocalDevice)
+                .fontSize(12)
+                .fontColor($r('app.color.text_secondary'))
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor($r('app.color.accent_soft'))
+            .borderRadius(12)
+          }
         }
-        .justifyContent(FlexAlign.Center)
         .width('100%')
-        .layoutWeight(1)
-      } else if (this.libraryError.length > 0) {
-        Text(this.libraryError)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(14)
-          .fontColor($r('app.color.error'))
-          .width('100%')
-          .padding(14)
-          .backgroundColor($r('app.color.error_soft'))
-          .borderRadius(12)
-          .layoutWeight(1)
-      } else if (this.visibleArchiveCount === 0) {
-        Text($r('app.string.empty_library'))
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(15)
-          .fontColor($r('app.color.text_tertiary'))
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .layoutWeight(1)
-      } else {
-        if (this.gridLayout) {
-          Stack({ alignContent: Alignment.Bottom }) {
-          Grid() {
-            LazyForEach(this.archiveDataSource, (archive: ArchiveItem) => {
-              GridItem() {
-                this.archiveGridCard(archive)
-              }
-              .onClick(() => {
-                this.openArchiveReader(archive);
-              })
-            }, (archive: ArchiveItem) => archiveRowKey(archive, 'grid'))
-          }
-          .columnsTemplate(this.gridColumnsTemplate())
-          .columnsGap(10)
-          .rowsGap(10)
-          .width('100%')
-          .layoutWeight(1)
-          .cachedCount(6)
-          .edgeEffect(EdgeEffect.Spring)
-          .scrollBar(BarState.Auto)
-          .onReachEnd(() => {
-            this.loadNextPage();
-          })
-          .onAreaChange((oldValue: Area, newValue: Area) => {
-            if (typeof newValue.width === 'number' && newValue.width > 0) {
-              this.updateLibraryContentWidthVp(newValue.width);
-            }
-          })
+        .constraintSize({ maxWidth: 1400 })
+        .padding({ left: 16, right: 16, top: 6 })
+        .opacity(this.isHeaderHidden && !this.isSearchMode ? 0 : 1)
+        .translate({ y: this.isHeaderHidden && !this.isSearchMode ? -28 : 0 })
+        .animation({ duration: 240, curve: Curve.EaseOut })
+        .hitTestBehavior(this.isHeaderHidden && !this.isSearchMode ?
+          HitTestMode.None : HitTestMode.Default)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.page_background'))
 
-            if (this.showLoadingIndicator) {
-              this.loadingMoreIndicator()
-            }
-          }
+      // Soft bottom-edge fade scrim behind the floating dock for symmetrical polish.
+      if (!this.isSearchMode) {
+        Row()
           .width('100%')
-          .layoutWeight(1)
-        } else {
-          Stack({ alignContent: Alignment.Bottom }) {
-          List({ space: 10 }) {
-            LazyForEach(this.archiveDataSource, (archive: ArchiveItem) => {
-              ListItem() {
-                this.archiveRow(archive)
-              }
-              .onClick(() => {
-                this.openArchiveReader(archive);
-              })
-            }, (archive: ArchiveItem) => archiveRowKey(archive))
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .cachedCount(8)
-          .edgeEffect(EdgeEffect.Spring)
-          .scrollBar(BarState.Auto)
-          .onReachEnd(() => {
-            this.loadNextPage();
+          .height(92)
+          .linearGradient({
+            direction: GradientDirection.Top,
+            colors: [
+              [$r('app.color.page_background'), 0.0],
+              [$r('app.color.page_bg_fade_strong'), 0.35],
+              [$r('app.color.page_bg_fade_zero'), 1.0]
+            ]
           })
+          .hitTestBehavior(HitTestMode.None)
 
-            if (this.showLoadingIndicator) {
-              this.loadingMoreIndicator()
-            }
-          }
-          .width('100%')
-          .layoutWeight(1)
-        }
+        this.floatingBottomDock()
       }
     }
     .width('100%')
     .height('100%')
-    .constraintSize({ maxWidth: 1400 })
-    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
     .backgroundColor($r('app.color.page_background'))
+  }
+
+  private libraryHeaderTopInset(): number {
+    const noticeExtra: number = this.libraryNotice.length > 0 ? 44 : 0;
+    return (this.isSearchMode ? 64 : 104) + noticeExtra;
+  }
+
+  private handleLibraryScroll(scrollOffset: number, scroller: Scroller): void {
+    if (this.isSearchMode || this.isCategoryPopupVisible || this.isSortPopupVisible) {
+      if (this.isHeaderHidden) {
+        this.isHeaderHidden = false;
+      }
+      return;
+    }
+    const currentY: number = scroller.currentOffset()?.yOffset ?? 0;
+    if (currentY <= 24) {
+      this.scrollDeltaAccumulator = 0;
+      if (this.isHeaderHidden) {
+        this.isHeaderHidden = false;
+      }
+      return;
+    }
+    if (scrollOffset > 0) {
+      this.scrollDeltaAccumulator = this.scrollDeltaAccumulator > 0 ?
+        this.scrollDeltaAccumulator + scrollOffset : scrollOffset;
+      if (this.scrollDeltaAccumulator > 18 && !this.isHeaderHidden) {
+        this.isHeaderHidden = true;
+      }
+    } else if (scrollOffset < 0) {
+      this.scrollDeltaAccumulator = this.scrollDeltaAccumulator < 0 ?
+        this.scrollDeltaAccumulator + scrollOffset : scrollOffset;
+      if (this.scrollDeltaAccumulator < -14 && this.isHeaderHidden) {
+        this.isHeaderHidden = false;
+      }
+    }
+  }
+
+  @Builder
+  private floatingBottomDock() {
+    Row({ space: 4 }) {
+      this.dockItem($r('app.media.icon_category'), localized('书库'), true, (): void => {
+        this.isHeaderHidden = false;
+        this.scrollDeltaAccumulator = 0;
+        if (this.gridLayout) {
+          this.gridScroller.scrollEdge(Edge.Top);
+        } else {
+          this.listScroller.scrollEdge(Edge.Top);
+        }
+      })
+      this.dockItem($r('app.media.icon_history'), localized('历史'), false, (): void => {
+        this.pathStack.pushPath({
+          name: 'History',
+          param: new Object()
+        });
+      })
+      this.dockItem($r('app.media.icon_random'), localized('随机'), false, (): void => {
+        this.pathStack.pushPath({
+          name: 'RandomArchives',
+          param: new Object()
+        });
+      })
+      this.dockItem($r('app.media.icon_download'), localized('已下载'), false, (): void => {
+        this.pathStack.pushPath({
+          name: 'DownloadedArchives',
+          param: new Object()
+        });
+      })
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 368 })
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .margin({ left: 20, right: 20, bottom: 14 })
+    .borderRadius(30)
+    .backgroundColor($r('app.color.surface_glass'))
+    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 26, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 8 })
+  }
+
+  @Builder
+  private dockItem(icon: Resource, label: string, active: boolean, onTap: () => void) {
+    Column({ space: 3 }) {
+      Image(icon)
+        .width(20)
+        .height(20)
+        .renderMode(ImageRenderMode.Template)
+        .fillColor(active ? $r('app.color.accent') : $r('app.color.text_secondary'))
+      Text(label)
+        .fontSize(10.5)
+        .fontWeight(active ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(active ? $r('app.color.accent_text') : $r('app.color.text_secondary'))
+        .maxLines(1)
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .layoutWeight(1)
+    .height(48)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .borderRadius(24)
+    .backgroundColor(active ? $r('app.color.accent_soft') : Color.Transparent)
+    .accessibilityText(label)
+    .onClick(() => {
+      onTap();
+    })
   }
 
   @Builder
@@ -871,7 +1089,9 @@ struct Index {
       Row({ space: 8 }) {
         Button(`${localized('升序')} ↑`)
           .height(38)
-          .fontSize(14)
+          .borderRadius(19)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.sortAscending ? Color.White : $r('app.color.accent_text'))
           .backgroundColor(this.sortAscending ?
             $r('app.color.accent') : $r('app.color.accent_soft'))
@@ -881,7 +1101,9 @@ struct Index {
           })
         Button(`${localized('降序')} ↓`)
           .height(38)
-          .fontSize(14)
+          .borderRadius(19)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
           .fontColor(this.sortAscending ? $r('app.color.accent_text') : Color.White)
           .backgroundColor(this.sortAscending ?
             $r('app.color.accent_soft') : $r('app.color.accent'))
@@ -891,9 +1113,10 @@ struct Index {
           })
       }
       .width('100%')
+      .padding({ top: 4 })
     }
-    .width(248)
-    .padding(8)
+    .width(256)
+    .padding(10)
   }
 
   @Builder
@@ -944,37 +1167,36 @@ struct Index {
         fileExtension: archive.fileExtension,
         serverUrl: this.serverUrl,
         apiKey: this.apiKey,
+        coverWidth: 72,
+        coverHeight: 100,
+        coverRadius: 12,
         cropCover: this.coverCrop
       })
 
       Column({ space: 6 }) {
         Row({ space: 8 }) {
           Text(archive.title)
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(16)
+            .fontSize(15.5)
+            .lineHeight(21)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-            .onClick(() => {
-              this.openArchiveReader(archive);
-            })
+            .hitTestBehavior(HitTestMode.None)
           ArchiveNewBadge({ archive: archive })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Top)
 
         Text(archive.displayTags.length > 0 ?
           archive.displayTags : $r('app.string.no_tags'))
-          .copyOption(CopyOptions.LocalDevice)
           .fontSize(12)
           .fontColor($r('app.color.text_tertiary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
-          .onClick(() => {
-            this.openArchiveReader(archive);
-          })
+          .hitTestBehavior(HitTestMode.None)
 
         ArchiveProgressText({ archive: archive, fontSize: 12 })
 
@@ -988,7 +1210,8 @@ struct Index {
             Row()
               .width(`${Math.min(archive.progressRatio * 100, 100)}%`)
               .height(4)
-              .backgroundColor($r('app.color.accent'))
+              .backgroundColor(archive.readingState === 2 ?
+                $r('app.color.success') : $r('app.color.accent'))
               .borderRadius(2)
           }
           .width('100%')
@@ -996,64 +1219,20 @@ struct Index {
         }
       }
       .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
       Image($r('app.media.icon_chevron_right'))
-        .width(18)
-        .height(18)
+        .width(16)
+        .height(16)
         .renderMode(ImageRenderMode.Template)
         .fillColor($r('app.color.text_tertiary'))
     }
     .width('100%')
     .padding(12)
     .backgroundColor($r('app.color.surface'))
-    .borderRadius(14)
-    .border({ width: 1, color: $r('app.color.divider') })
-  }
-
-  @Builder
-  private archiveGridCard(archive: ArchiveItem) {
-    Column({ space: 8 }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        ArchiveCoverView({
-          archiveId: archive.id,
-          fileExtension: archive.fileExtension,
-          serverUrl: this.serverUrl,
-          apiKey: this.apiKey,
-          coverWidth: '100%',
-          coverHeight: '100%',
-          cropCover: this.coverCrop
-        })
-        ArchiveNewBadge({
-          archive: archive,
-          marginTop: 7,
-          marginRight: 7
-        })
-      }
-      .width('100%')
-      .aspectRatio(0.75)
-      .margin({ bottom: 8 })
-
-      Text(archive.title)
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-        .onClick(() => {
-          this.openArchiveReader(archive);
-        })
-
-      ArchiveProgressText({ archive: archive, fontSize: 11 })
-
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Center)
-    .padding(10)
-    .backgroundColor($r('app.color.surface'))
-    .borderRadius(14)
-    .border({ width: 1, color: $r('app.color.divider') })
+    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
   }
 
   private async restoreConfig(): Promise<void> {
@@ -1419,16 +1598,19 @@ struct Index {
       LoadingProgress()
         .width(16)
         .height(16)
-        .color($r('app.color.text_tertiary'))
+        .color($r('app.color.accent'))
       Text(localized('加载中…'))
-        .copyOption(CopyOptions.LocalDevice)
         .fontSize(12)
-        .fontColor($r('app.color.text_tertiary'))
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_secondary'))
     }
-    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-    .backgroundColor($r('app.color.surface_muted'))
-    .borderRadius(14)
-    .margin({ bottom: 12 })
+    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+    .backgroundColor($r('app.color.surface_glass'))
+    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(99)
+    .margin({ bottom: this.isSearchMode ? 14 : 84 })
     .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut }))
   }
 
@@ -1480,6 +1662,8 @@ struct Index {
     this.completeArchiveIndex = cached.archives;
     this.allArchives = cached.archives;
     this.categories = cached.categories;
+    this.totalCount = cached.archives.length;
+    this.loadedCount = cached.archives.length;
     this.selectedCategoryId = '';
     this.selectedCategoryName = '全部';
     this.searchText = '';
@@ -1696,6 +1880,8 @@ struct Index {
   private enterSearchMode(): void {
     this.isCategoryPopupVisible = false;
     this.isSortPopupVisible = false;
+    this.isHeaderHidden = false;
+    this.scrollDeltaAccumulator = 0;
     this.searchText = '';
     this.isSearchMode = true;
     this.applyArchiveFilter();
@@ -1704,6 +1890,8 @@ struct Index {
   private openSearchForTag(tag: string): void {
     this.isCategoryPopupVisible = false;
     this.isSortPopupVisible = false;
+    this.isHeaderHidden = false;
+    this.scrollDeltaAccumulator = 0;
     this.selectedCategoryId = '';
     this.selectedCategoryName = '全部';
     this.allArchives = this.completeArchiveIndex.slice();
@@ -1716,6 +1904,8 @@ struct Index {
   private exitSearchMode(): void {
     this.searchText = '';
     this.isSearchMode = false;
+    this.isHeaderHidden = false;
+    this.scrollDeltaAccumulator = 0;
     this.applyArchiveFilter();
   }
 
@@ -1958,7 +2148,7 @@ struct Index {
     if (this.gridColumns > 0) {
       return this.gridColumns;
     }
-    return gridColumnsForWidth(this.libraryContentWidth, 160, 10);
+    return gridColumnsForWidth(this.libraryContentWidth, 160, 12);
   }
 
   private gridColumnsTemplate(): string {

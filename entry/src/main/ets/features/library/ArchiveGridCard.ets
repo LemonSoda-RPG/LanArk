@@ -3,7 +3,7 @@ import { localized } from '../../common/Localization';
 import { ArchiveCoverView } from './ArchiveCoverView';
 
 /**
- * The "NEW" flag on a cover.
+ * The "NEW" or completed status flag on a cover.
  *
  * Reads the archive through `@ObjectLink` so clearing the flag while the card is
  * on screen redraws it.
@@ -17,15 +17,28 @@ export struct ArchiveNewBadge {
   build() {
     if (this.archive.displayAsNew) {
       Text('NEW')
-        .copyOption(CopyOptions.LocalDevice)
         .fontSize(10)
         .fontWeight(FontWeight.Bold)
         .fontColor(Color.White)
-        .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
         .backgroundColor($r('app.color.new_badge'))
-        .borderRadius(6)
+        .borderRadius(99)
+        .shadow({ radius: 6, color: '#40000000', offsetX: 0, offsetY: 2 })
         .margin({ top: this.marginTop, right: this.marginRight })
         .hitTestBehavior(HitTestMode.None)
+    } else if (this.archive.readingState === 2) {
+      Row({ space: 2 }) {
+        Text('✓')
+          .fontSize(10)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Color.White)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+      .backgroundColor('#CC168A47')
+      .borderRadius(99)
+      .margin({ top: this.marginTop, right: this.marginRight })
+      .hitTestBehavior(HitTestMode.None)
     }
   }
 }
@@ -37,21 +50,71 @@ export struct ArchiveProgressText {
   fontSize: number = 11;
 
   build() {
-    Text(`${this.archive.pageCount} ${localized('页', 'pages')} · ${this.archive.progressText}`)
-      .copyOption(CopyOptions.LocalDevice)
-      .fontSize(this.fontSize)
-      .fontColor($r('app.color.text_secondary'))
+    Row({ space: 6 }) {
+      Text(`${this.archive.pageCount} ${localized('页', 'pages')}`)
+        .fontSize(this.fontSize)
+        .fontColor($r('app.color.text_tertiary'))
+        .hitTestBehavior(HitTestMode.None)
+
+      Text('·')
+        .fontSize(this.fontSize)
+        .fontColor($r('app.color.text_tertiary'))
+        .hitTestBehavior(HitTestMode.None)
+
+      Text(this.archive.progressText)
+        .fontSize(this.fontSize)
+        .fontWeight(this.archive.readingState === 1 ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.statusTextColor())
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  private statusTextColor(): ResourceColor {
+    if (this.archive.readingState === 1) {
+      return $r('app.color.accent_text');
+    }
+    if (this.archive.readingState === 2) {
+      return $r('app.color.success');
+    }
+    return $r('app.color.text_tertiary');
+  }
+}
+
+/** Slim reading progress bar layered along the bottom edge of a cover. */
+@Component
+export struct ArchiveCoverProgressBar {
+  @ObjectLink archive: ArchiveItem;
+
+  build() {
+    if (this.archive.progress > 0 && this.archive.pageCount > 0) {
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('100%')
+          .height(3)
+          .backgroundColor('#4DFFFFFF')
+        Row()
+          .width(`${Math.min(this.archive.progressRatio * 100, 100)}%`)
+          .height(3)
+          .backgroundColor(this.archive.readingState === 2 ?
+            $r('app.color.success') : $r('app.color.accent'))
+      }
       .width('100%')
+      .height(3)
       .hitTestBehavior(HitTestMode.None)
+    }
   }
 }
 
 /**
- * One archive as a cover card.
+ * One archive as a full-bleed HarmonyOS NEXT cover card.
  *
- * Shared so every grid that lists archives looks the same; the library and the
- * random screen both show this, and a card written separately for each drifted
- * apart in shape, spacing and the information it showed.
+ * Shared across the library, random and history grids so every screen presents
+ * identical cover proportions, badges, progress bars and elevation.
  *
  * Presentation only: the tap is handled by the wrapping GridItem, so there is
  * one click target per card rather than a nested pair.
@@ -62,10 +125,12 @@ export struct ArchiveGridCard {
   @Prop coverCrop: boolean = true;
   serverUrl: string = '';
   apiKey: string = '';
+  /** Optional highlight badge shown in the top-left of the cover (e.g. history read time). */
+  @Prop badgeLabel: string = '';
 
   build() {
-    Column({ space: 8 }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
+    Column({ space: 0 }) {
+      Stack({ alignContent: Alignment.BottomStart }) {
         ArchiveCoverView({
           archiveId: this.archive.id,
           fileExtension: this.archive.fileExtension,
@@ -73,36 +138,102 @@ export struct ArchiveGridCard {
           apiKey: this.apiKey,
           coverWidth: '100%',
           coverHeight: '100%',
+          coverRadius: 0,
           cropCover: this.coverCrop
         })
-        ArchiveNewBadge({
-          archive: this.archive,
-          marginTop: 7,
-          marginRight: 7
-        })
+
+        // Bottom scrim keeps the page pill and progress bar legible over bright artwork.
+        Row()
+          .width('100%')
+          .height(48)
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: [['#00000000', 0.0], ['#8A000000', 1.0]]
+          })
+          .hitTestBehavior(HitTestMode.None)
+
+        // Top badges row (optional left pill + NEW/completed right badge).
+        Row() {
+          if (this.badgeLabel.length > 0) {
+            Text(this.badgeLabel)
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+              .backgroundColor('#A60B0E14')
+              .borderRadius(99)
+              .maxLines(1)
+              .hitTestBehavior(HitTestMode.None)
+          }
+          Blank()
+          ArchiveNewBadge({ archive: this.archive })
+        }
+        .width('100%')
+        .padding({ left: 8, right: 8, top: 8 })
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+
+        // Bottom-left compact page / progress pill + bottom edge progress bar.
+        Column({ space: 6 }) {
+          Row() {
+            Text(this.coverPillText())
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F2FFFFFF')
+              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+              .backgroundColor('#990B0E14')
+              .borderRadius(8)
+              .hitTestBehavior(HitTestMode.None)
+          }
+          .padding({ left: 8, right: 8 })
+          .hitTestBehavior(HitTestMode.None)
+
+          ArchiveCoverProgressBar({ archive: this.archive })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ bottom: this.archive.progress > 0 && this.archive.pageCount > 0 ? 0 : 7 })
+        .hitTestBehavior(HitTestMode.None)
       }
       .width('100%')
-      // A fixed ratio keeps every card the same shape whatever the column width;
-      // a fixed height would make the covers taller on a narrow screen.
-      .aspectRatio(0.75)
-      .margin({ bottom: 8 })
+      // A fixed portrait ratio keeps every card uniform regardless of column width.
+      .aspectRatio(0.72)
+      .clip(true)
 
-      Text(this.archive.title)
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
+      Column({ space: 5 }) {
+        Text(this.archive.title)
+          .fontSize(13.5)
+          .lineHeight(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .constraintSize({ minHeight: 36 })
+          .hitTestBehavior(HitTestMode.None)
 
-      ArchiveProgressText({ archive: this.archive, fontSize: 11 })
+        ArchiveProgressText({ archive: this.archive, fontSize: 11 })
+      }
+      .width('100%')
+      .padding({ left: 10, right: 10, top: 9, bottom: 10 })
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Center)
-    .padding(10)
     .backgroundColor($r('app.color.surface'))
-    .borderRadius(14)
-    .border({ width: 1, color: $r('app.color.divider') })
+    .borderRadius(16)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .clip(true)
+  }
+
+  private coverPillText(): string {
+    if (this.archive.pageCount <= 0) {
+      return this.archive.fileExtension.length > 0 ?
+        this.archive.fileExtension.toUpperCase() : '-';
+    }
+    if (this.archive.readingState === 1) {
+      return `${this.archive.progress}/${this.archive.pageCount}`;
+    }
+    return `${this.archive.pageCount}P`;
   }
 }

@@ -2,8 +2,9 @@ import { common } from '@kit.AbilityKit';
 import { ServerConfigRepository } from '../../data/config/ServerConfigRepository';
 import { LibrarySettings, LibrarySettingsRepository } from '../../data/config/LibrarySettingsRepository';
 import { ArchiveItem, ReaderRouteParams, ServerConfig } from '../../domain/model/LanraragiModels';
-import { ArchiveCoverView } from '../library/ArchiveCoverView';
+import { ArchiveGridCard } from '../library/ArchiveGridCard';
 import { localized } from '../../common/Localization';
+import { EmptyStateView, PageTopBar } from '../../common/UiComponents';
 
 const SECONDS_PER_MINUTE: number = 60;
 const SECONDS_PER_HOUR: number = 3600;
@@ -11,7 +12,7 @@ const MILLISECONDS_PER_DAY: number = 86_400_000;
 // Same card sizing rule as the library grid, so both screens pick the same
 // number of columns on the same device.
 const MINIMUM_CARD_WIDTH_VP: number = 160;
-const CARD_GAP_VP: number = 10;
+const CARD_GAP_VP: number = 12;
 
 class HistoryDataSource implements IDataSource {
   private entries: Array<ArchiveItem> = [];
@@ -43,65 +44,6 @@ class HistoryDataSource implements IDataSource {
     this.listeners.forEach((listener: DataChangeListener) => {
       listener.onDataReloaded();
     });
-  }
-}
-
-@Component
-struct HistoryGridCard {
-  @ObjectLink archive: ArchiveItem;
-  serverUrl: string = '';
-  apiKey: string = '';
-  coverCrop: boolean = true;
-
-  build() {
-    Column({ space: 6 }) {
-      Stack() {
-        ArchiveCoverView({
-          archiveId: this.archive.id,
-          fileExtension: this.archive.fileExtension,
-          serverUrl: this.serverUrl,
-          apiKey: this.apiKey,
-          coverWidth: '100%',
-          coverHeight: '100%',
-          cropCover: this.coverCrop
-        })
-      }
-      .width('100%')
-      .aspectRatio(0.75)
-
-      // The texts opt out of hit testing so the whole card stays clickable.
-      // A `Text` with `copyOption` otherwise keeps the tap for itself and the
-      // GridItem's onClick never runs.
-      Text(this.archive.title)
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-        .hitTestBehavior(HitTestMode.None)
-
-      Text(describeReadTime(this.archive.lastReadTime))
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(11)
-        .fontColor($r('app.color.accent_text'))
-        .width('100%')
-        .hitTestBehavior(HitTestMode.None)
-
-      Text(`${this.archive.pageCount} ${localized('页', 'pages')} · ${this.archive.progressText}`)
-        .copyOption(CopyOptions.LocalDevice)
-        .fontSize(11)
-        .fontColor($r('app.color.text_secondary'))
-        .width('100%')
-        .hitTestBehavior(HitTestMode.None)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Center)
-    .padding(10)
-    .backgroundColor($r('app.color.surface'))
-    .borderRadius(14)
-    .border({ width: 1, color: $r('app.color.divider') })
   }
 }
 
@@ -183,93 +125,70 @@ export struct HistoryPage {
   build() {
     NavDestination() {
       Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          Button() {
-            Image($r('app.media.icon_chevron_left'))
-              .width(21)
-              .height(21)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_primary'))
+        PageTopBar({
+          title: localized('观看历史'),
+          subtitle: this.entries.length > 0 ?
+            `${this.entries.length} ${localized('项', 'items')}` : '',
+          backAccessibilityText: localized('返回档案库'),
+          onBack: (): void => {
+            this.pathStack.pop();
+          },
+          actionLabel: localized(this.onlyReading ? '全部历史' : '仅看在读'),
+          actionActive: this.onlyReading,
+          actionAccessibilityText: localized(this.onlyReading ? '显示全部历史' : '只显示正在阅读的档案'),
+          onAction: (): void => {
+            this.onlyReading = !this.onlyReading;
+            this.rebuild();
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor($r('app.color.surface'))
-          .border({ width: 1, color: $r('app.color.divider') })
-          .accessibilityText(localized('返回档案库'))
-          .onClick(() => this.pathStack.pop())
-
-          Text(localized('观看历史'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .layoutWeight(1)
-
-          Button(localized(this.onlyReading ? '全部历史' : '仅看在读'))
-            .height(38)
-            .fontSize(13)
-            .fontColor($r('app.color.accent_text'))
-            .backgroundColor($r('app.color.accent_soft'))
-            .borderRadius(19)
-            .accessibilityText(localized(this.onlyReading ? '显示全部历史' : '只显示正在阅读的档案'))
-            .onClick(() => {
-              this.onlyReading = !this.onlyReading;
-              this.rebuild();
-            })
-        }
-        .width('100%')
-        .height(48)
+        })
 
         if (!this.configReady) {
           Column() {
             LoadingProgress()
-              .width(32)
-              .height(32)
+              .width(34)
+              .height(34)
+              .color($r('app.color.accent'))
           }
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
         } else if (this.entries.length === 0) {
-          Column({ space: 10 }) {
-            Text(localized(this.onlyReading ? '没有正在阅读的档案' : '还没有阅读记录'))
-              .copyOption(CopyOptions.LocalDevice)
-              .fontSize(16)
-              .fontColor($r('app.color.text_secondary'))
-            Text(localized('打开档案开始阅读后，这里会按最近阅读时间排序。'))
-              .copyOption(CopyOptions.LocalDevice)
-              .fontSize(13)
-              .fontColor($r('app.color.text_tertiary'))
-              .textAlign(TextAlign.Center)
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .padding(24)
+          EmptyStateView({
+            icon: $r('app.media.icon_history'),
+            title: localized(this.onlyReading ? '没有正在阅读的档案' : '还没有阅读记录'),
+            description: localized('打开档案开始阅读后，这里会按最近阅读时间排序。'),
+            actionLabel: this.onlyReading ? localized('全部历史') : '',
+            onAction: (): void => {
+              this.onlyReading = false;
+              this.rebuild();
+            }
+          })
         } else {
           Grid() {
             // Only visible cards are built: each one decodes a cover.
             LazyForEach(this.dataSource, (archive: ArchiveItem) => {
               GridItem() {
-                HistoryGridCard({
+                ArchiveGridCard({
                   archive: archive,
                   serverUrl: this.serverUrl,
                   apiKey: this.apiKey,
-                  coverCrop: this.coverCrop
+                  coverCrop: this.coverCrop,
+                  badgeLabel: describeReadTime(archive.lastReadTime)
                 })
               }
               .onClick(() => {
                 this.openReader(archive);
               })
-            }, (archive: ArchiveItem) => `history-${archive.id}`)
+            }, (archive: ArchiveItem) => `history-${archive.id}-${archive.progress}-${archive.lastReadTime}`)
           }
           .columnsTemplate(this.columnsTemplate())
           .columnsGap(CARD_GAP_VP)
           .rowsGap(CARD_GAP_VP)
+          .padding({ top: 2, bottom: 24 })
           .cachedCount(6)
           .width('100%')
           .layoutWeight(1)
-          .scrollBar(BarState.Auto)
+          .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
           .onAreaChange((oldValue: Area, newValue: Area) => {
             // `Area.width` is already in vp, so it is used as-is here.
@@ -286,7 +205,7 @@ export struct HistoryPage {
       // Horizontal insets sit on the container, not on the Grid: a padded Grid
       // reports the narrower content width and would pick fewer columns than
       // the library grid, which is laid out the same way.
-      .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+      .padding({ left: 16, right: 16, top: 4, bottom: 12 })
       .constraintSize({ maxWidth: 1400 })
       .backgroundColor($r('app.color.page_background'))
     }

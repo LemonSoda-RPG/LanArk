@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { ImageDiskCache } from '../../data/cache/ImageDiskCache';
+import { DecodedImageResult, ImageDownsampler } from '../../data/image/ImageDownsampler';
 import { LanraragiApiClient } from '../../data/network/LanraragiApiClient';
 
 /**
@@ -18,6 +19,7 @@ export struct ArchiveCoverView {
   apiKey: string = '';
   coverWidth: number | string = 68;
   coverHeight: number | string = 92;
+  coverRadius: number | BorderRadiuses = 12;
   /**
    * Whether a cover may be cropped, decided per image by its shape.
    *
@@ -30,11 +32,26 @@ export struct ArchiveCoverView {
   @State private isLoading: boolean = false;
   /** False once a decoded cover has been measured and found to be wide. */
   @State private coverIsPortrait: boolean = true;
+  /**
+   * Written by the reader when a user sets a new cover for an archive (`<id>:<ts>`).
+   * Only the mounted cover matching that archive id reloads itself.
+   */
+  @StorageProp('lanarkLastUpdatedCoverId') @Watch('onGlobalCoverUpdated')
+  private lastUpdatedCoverId: string = '';
   // Set when the component is destroyed. A cover decode that is still awaiting
   // when that happens would otherwise assign `cover` after the only release ran.
   private destroyed: boolean = false;
 
   aboutToAppear(): void {
+    this.loadCover();
+  }
+
+  private onGlobalCoverUpdated(): void {
+    if (this.destroyed || this.archiveId.length === 0 ||
+      !this.lastUpdatedCoverId.startsWith(`${this.archiveId}:`)) {
+      return;
+    }
+    this.releaseCover();
     this.loadCover();
   }
 
@@ -62,25 +79,34 @@ export struct ArchiveCoverView {
           // user's switch for whether any of this happens at all.
           .objectFit(this.cropCover && this.coverIsPortrait ?
             ImageFit.Cover : ImageFit.Contain)
+          .interpolation(ImageInterpolation.Medium)
       } else {
-        Text(this.fileExtension.toUpperCase())
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(11)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.extension_text'))
-          .hitTestBehavior(HitTestMode.None)
-        if (this.isLoading) {
-          LoadingProgress()
-            .width(22)
-            .height(22)
-            .margin({ top: 48 })
+        Column({ space: 8 }) {
+          if (this.isLoading) {
+            LoadingProgress()
+              .width(22)
+              .height(22)
+              .color($r('app.color.text_tertiary'))
+          }
+          if (this.fileExtension.length > 0) {
+            Text(this.fileExtension.toUpperCase())
+              .fontSize(10)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.extension_text'))
+              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+              .backgroundColor($r('app.color.surface'))
+              .borderRadius(6)
+              .hitTestBehavior(HitTestMode.None)
+          }
         }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
       }
     }
     .width(this.coverWidth)
     .height(this.coverHeight)
     .backgroundColor($r('app.color.surface_muted'))
-    .borderRadius(10)
+    .borderRadius(this.coverRadius)
     .clip(true)
   }
 
@@ -128,16 +154,15 @@ export struct ArchiveCoverView {
         let decoded: image.PixelMap | undefined = undefined;
         if (shouldCache) {
           const info: image.ImageInfo = await source.getImageInfo();
-          let targetWidth: number = Math.min(info.size.width, 480);
-          let targetHeight: number = info.size.width > 0 ?
-            Math.max(Math.round(info.size.height * targetWidth / info.size.width), 1) : 720;
-          if (targetHeight > 720) {
-            targetWidth = Math.max(Math.round(targetWidth * 720 / targetHeight), 1);
-            targetHeight = 720;
+          if (this.destroyed) {
+            return;
           }
-          decoded = await source.createPixelMap({
-            desiredSize: { width: Math.max(targetWidth, 1), height: targetHeight }
-          });
+          const result: DecodedImageResult | undefined =
+            await ImageDownsampler.decodeCover(source, info, (): boolean => this.destroyed);
+          if (result === undefined) {
+            return;
+          }
+          decoded = result.pixelMap;
         } else {
           decoded = await source.createPixelMap();
         }

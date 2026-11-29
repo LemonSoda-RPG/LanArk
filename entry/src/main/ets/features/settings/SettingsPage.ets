@@ -26,6 +26,11 @@ import {
 import { ServerConfig, ServerProfile } from '../../domain/model/LanraragiModels';
 import { AppLog } from '../../data/log/AppLog';
 import { describeUserFacingError, localized } from '../../common/Localization';
+import {
+  OptionChipsSelector,
+  PageTopBar,
+  SegmentedSelector
+} from '../../common/UiComponents';
 
 interface CacheDialogResult {
   index: number;
@@ -93,32 +98,48 @@ export struct SettingsPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: 18 }) {
-          this.introductionCard()
-          this.serverSection()
-          this.librarySection()
-          this.cacheSection()
-          this.readerSection()
-          this.updateSection()
-          this.diagnosticsSection()
-          Text(localized('服务器配置仅保存在本机；阅读时只同步进度，不会删除服务器中的任何档案。'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(12)
-            .lineHeight(18)
-            .fontColor($r('app.color.text_tertiary'))
-            .width('100%')
-            .padding({ left: 4, right: 4, bottom: 24 })
+      Column({ space: 6 }) {
+        PageTopBar({
+          title: localized('设置'),
+          subtitle: localized('连接配置与默认阅读体验'),
+          backAccessibilityText: localized('返回档案库'),
+          onBack: (): void => {
+            this.pathStack.pop();
+          }
+        })
+          .padding({ left: 16, right: 16, top: 4 })
+
+        Scroll() {
+          Column({ space: 14 }) {
+            this.serverSection()
+            this.librarySection()
+            this.readerSection()
+            this.cacheSection()
+            this.updateSection()
+            this.diagnosticsSection()
+            Text(localized('服务器配置仅保存在本机；阅读时只同步进度，不会删除服务器中的任何档案。'))
+              .copyOption(CopyOptions.LocalDevice)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontColor($r('app.color.text_tertiary'))
+              .textAlign(TextAlign.Center)
+              .width('100%')
+              .padding({ left: 8, right: 8, top: 4, bottom: 28 })
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 680 })
+          .padding({ left: 16, right: 16, top: 4, bottom: 24 })
         }
         .width('100%')
-        .constraintSize({ maxWidth: 680 })
-        .padding({ left: 16, right: 16, top: 14, bottom: 24 })
+        .layoutWeight(1)
+        .edgeEffect(EdgeEffect.Spring)
+        .scrollBar(BarState.Off)
       }
       .width('100%')
       .height('100%')
-      .scrollBar(BarState.Off)
+      .backgroundColor($r('app.color.page_background'))
     }
-    .title(localized('设置'))
+    .hideTitleBar(true)
     .backgroundColor($r('app.color.page_background'))
   }
 
@@ -240,8 +261,9 @@ export struct SettingsPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   /** Reads the stored switches into the page state. */
@@ -268,43 +290,6 @@ export struct SettingsPage {
     } catch (error) {
       // The switch still applies to this session.
     }
-  }
-
-  @Builder
-  private introductionCard() {
-    Row({ space: 14 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Image($r('app.media.icon_settings'))
-          .width(25)
-          .height(25)
-          .renderMode(ImageRenderMode.Template)
-          .fillColor(Color.White)
-      }
-      .width(48)
-      .height(48)
-      .backgroundColor($r('app.color.accent'))
-      .borderRadius(15)
-
-      Column({ space: 4 }) {
-        Text(localized('应用设置'))
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(21)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
-          .width('100%')
-        Text(localized('连接配置与默认阅读体验'))
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(13)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
-      }
-      .layoutWeight(1)
-    }
-    .width('100%')
-    .padding(16)
-    .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
   }
 
   @Builder
@@ -477,10 +462,12 @@ export struct SettingsPage {
 
         Row({ space: 10 }) {
           Button(this.isServerBusy ? localized('处理中…') : this.serverSaveLabel())
-            .height(46)
+            .height(44)
+            .borderRadius(22)
             .layoutWeight(1)
-            .fontSize(15)
+            .fontSize(14.5)
             .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
             .backgroundColor($r('app.color.accent'))
             .enabled(!this.isServerBusy)
             .accessibilityText(localized('验证并保存服务器连接'))
@@ -489,7 +476,9 @@ export struct SettingsPage {
             })
 
           Button(localized('取消'))
-            .height(46)
+            .height(44)
+            .padding({ left: 18, right: 18 })
+            .borderRadius(22)
             .fontSize(14)
             .fontColor($r('app.color.text_secondary'))
             .backgroundColor($r('app.color.surface_muted'))
@@ -525,7 +514,7 @@ export struct SettingsPage {
         .padding(11)
         .backgroundColor(this.serverMessageIsError ?
           $r('app.color.error_soft') : $r('app.color.success_soft'))
-        .borderRadius(10)
+        .borderRadius(12)
       }
 
       Text(localized('服务器配置仅保存在本机，API Key 存放在系统安全存储中。',
@@ -540,8 +529,9 @@ export struct SettingsPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   /** Saved endpoints, as tappable rows instead of a dropdown. */
@@ -601,17 +591,16 @@ export struct SettingsPage {
             .renderMode(ImageRenderMode.Template)
             .fillColor($r('app.color.accent_text'))
           Text(localized('新增服务器'))
-            .copyOption(CopyOptions.LocalDevice)
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.accent_text'))
             .hitTestBehavior(HitTestMode.None)
         }
       }
-        .height(42)
+        .height(44)
         .width('100%')
         .backgroundColor($r('app.color.accent_soft'))
-        .borderRadius(13)
+        .borderRadius(22)
         .accessibilityText(localized('新增服务器'))
         .onClick(() => {
           this.startNewServer();
@@ -731,7 +720,7 @@ export struct SettingsPage {
 
   @Builder
   private librarySection() {
-    Column({ space: 10 }) {
+    Column({ space: 12 }) {
       this.sectionTitle(localized('书库设置'), localized('筛选与布局会自动保存'))
 
       if (this.libraryMessage.length > 0) {
@@ -768,39 +757,30 @@ export struct SettingsPage {
           })
       }
       .width('100%')
-      .height(66)
-      .padding({ top: 8, bottom: 8 })
+      .padding({ top: 4, bottom: 4 })
 
       Divider().color($r('app.color.divider'))
 
-      Column({ space: 8 }) {
+      Column({ space: 10 }) {
         Text(localized('书库布局'))
           .copyOption(CopyOptions.LocalDevice)
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .width('100%')
-        Select([
-          { value: localized('列表布局') },
-          { value: localized('封面网格布局') }
-        ])
-          .selected(this.gridLayout ? 1 : 0)
-          .value(this.gridLayout ? localized('封面网格布局') : localized('列表布局'))
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
-          this.gridLayout = index === 1;
-          this.saveLibrarySettings();
+        SegmentedSelector({
+          options: [localized('列表布局'), localized('封面网格布局')],
+          selectedIndex: this.gridLayout ? 1 : 0,
+          onSelect: (index: number): void => {
+            this.gridLayout = index === 1;
+            this.saveLibrarySettings();
+          }
         })
       }
       .width('100%')
-      .padding({ top: 6, bottom: 6 })
+      .padding({ top: 4, bottom: 4 })
+
+      Divider().color($r('app.color.divider'))
 
       Column({ space: 8 }) {
         Text(localized('网格每行文档数'))
@@ -815,81 +795,63 @@ export struct SettingsPage {
           .lineHeight(17)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-        Select([
-          { value: localized('自动适配') },
-          { value: localized('每行 2 个', '2 per row') },
-          { value: localized('每行 3 个', '3 per row') },
-          { value: localized('每行 4 个', '4 per row') },
-          { value: localized('每行 5 个', '5 per row') },
-          { value: localized('每行 6 个', '6 per row') }
-        ])
-          .selected(this.gridColumnsOptionIndex())
-          .value(this.gridColumnsLabel())
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
+        OptionChipsSelector({
+          options: [
+            localized('自动适配'),
+            localized('2 列', '2'),
+            localized('3 列', '3'),
+            localized('4 列', '4'),
+            localized('5 列', '5'),
+            localized('6 列', '6')
+          ],
+          selectedIndex: this.gridColumnsOptionIndex(),
+          onSelect: (index: number): void => {
             const values: Array<number> = [0, 2, 3, 4, 5, 6];
             this.gridColumns = values[index] ?? 0;
             this.saveLibrarySettings();
-          })
+          }
+        })
       }
       .width('100%')
-      .padding({ top: 6, bottom: 6 })
+      .padding({ top: 4, bottom: 2 })
 
       Text(localized('书库中的排序方式与升降序也会自动记住。'))
         .copyOption(CopyOptions.LocalDevice)
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
         .width('100%')
-        .padding({ top: 6 })
     }
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   @Builder
   private readerSection() {
-    Column({ space: 6 }) {
+    Column({ space: 12 }) {
       this.sectionTitle(localized('阅读设置'), localized('更改会自动保存'))
 
-      Column({ space: 8 }) {
+      Column({ space: 10 }) {
         Text(localized('默认阅读模式'))
           .copyOption(CopyOptions.LocalDevice)
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .width('100%')
-        Select([
-          { value: localized('单页阅读') },
-          { value: localized('双页阅读') },
-          { value: localized('瀑布连续阅读') }
-        ])
-          .selected(this.readerModeIndex)
-          .value(this.readerModeLabel())
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
+        SegmentedSelector({
+          options: [localized('单页'), localized('双页'), localized('瀑布')],
+          selectedIndex: this.readerModeIndex,
+          onSelect: (index: number): void => {
             this.readerModeIndex = index;
             this.saveReaderSettings();
-          })
+          }
+        })
       }
       .width('100%')
-      .padding({ top: 10, bottom: 10 })
+      .padding({ top: 2, bottom: 2 })
 
       Divider().color($r('app.color.divider'))
 
@@ -906,27 +868,17 @@ export struct SettingsPage {
           .lineHeight(17)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-        Select([
-          { value: localized('左→右') },
-          { value: localized('右→左') }
-        ])
-          .selected(this.directionIndex)
-          .value(this.directionLabel())
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
+        SegmentedSelector({
+          options: [localized('左→右'), localized('右→左')],
+          selectedIndex: this.directionIndex,
+          onSelect: (index: number): void => {
             this.directionIndex = index;
             this.saveReaderSettings();
-          })
+          }
+        })
       }
       .width('100%')
-      .padding({ top: 10, bottom: 10 })
+      .padding({ top: 2, bottom: 2 })
 
       Divider().color($r('app.color.divider'))
 
@@ -943,27 +895,20 @@ export struct SettingsPage {
           .lineHeight(17)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-        Select([
-          { value: localized('第 1+2 页、3+4 页…', 'Pages 1+2, 3+4…') },
-          { value: localized('第 1 页单独、2+3 页…', 'Page 1 alone, then 2+3…') }
-        ])
-          .selected(this.doublePageOffset)
-          .value(this.doublePageOffsetLabel())
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
+        SegmentedSelector({
+          options: [
+            localized('1+2、3+4…', '1+2, 3+4…'),
+            localized('1 独页、2+3…', '1 alone, 2+3…')
+          ],
+          selectedIndex: this.doublePageOffset,
+          onSelect: (index: number): void => {
             this.doublePageOffset = index === 1 ? 1 : 0;
             this.saveReaderSettings();
-          })
+          }
+        })
       }
       .width('100%')
-      .padding({ top: 10, bottom: 10 })
+      .padding({ top: 2, bottom: 2 })
 
       Divider().color($r('app.color.divider'))
 
@@ -980,32 +925,25 @@ export struct SettingsPage {
           .lineHeight(17)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-        Select([
-          { value: localized('不预加载') },
-          { value: localized('1 页', '1 page') },
-          { value: localized('2 页', '2 pages') },
-          { value: localized('3 页（推荐）') },
-          { value: localized('5 页', '5 pages') },
-          { value: localized('8 页', '8 pages') }
-        ])
-          .selected(this.preloadOptionIndex())
-          .value(this.preloadLabel())
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
+        OptionChipsSelector({
+          options: [
+            localized('关闭'),
+            localized('1 页', '1'),
+            localized('2 页', '2'),
+            localized('3 页', '3'),
+            localized('5 页', '5'),
+            localized('8 页', '8')
+          ],
+          selectedIndex: this.preloadOptionIndex(),
+          onSelect: (index: number): void => {
             const values: Array<number> = [0, 1, 2, 3, 5, 8];
             this.preloadPageCount = values[index] ?? 3;
             this.saveReaderSettings();
-          })
+          }
+        })
       }
       .width('100%')
-      .padding({ top: 10, bottom: 10 })
+      .padding({ top: 2, bottom: 2 })
 
       Divider().color($r('app.color.divider'))
 
@@ -1022,31 +960,22 @@ export struct SettingsPage {
           .lineHeight(17)
           .fontColor($r('app.color.text_tertiary'))
           .width('100%')
-        Select([
-          { value: localized('关闭（最近邻）', 'Off (nearest neighbor)') },
-          { value: localized('低（双线性）', 'Low (bilinear)') },
-          { value: localized('中（MipMap）', 'Medium (MipMap)') },
-          { value: localized('高（三次插值）', 'High (cubic)') }
-        ])
-          .selected(this.interpolationIndex)
-          .value(this.interpolationLabel())
-          .height(46)
-          .fontColor($r('app.color.text_primary'))
-          .selectedOptionFontColor(Color.White)
-          .selectedOptionBgColor($r('app.color.accent'))
-          .optionFontColor($r('app.color.text_primary'))
-          .optionBgColor($r('app.color.surface'))
-          .backgroundColor($r('app.color.surface_muted'))
-          .width('100%')
-          .onSelect((index: number, value: string) => {
+        SegmentedSelector({
+          options: [
+            localized('关闭', 'Off'),
+            localized('低', 'Low'),
+            localized('中', 'Medium'),
+            localized('高', 'High')
+          ],
+          selectedIndex: Math.min(Math.max(this.interpolationIndex, 0), 3),
+          onSelect: (index: number): void => {
             this.interpolationIndex = Math.min(Math.max(index, 0), 3);
             this.saveReaderSettings();
-          })
+          }
+        })
       }
       .width('100%')
-      .padding({ top: 10, bottom: 10 })
-
-      Divider().color($r('app.color.divider'))
+      .padding({ top: 2, bottom: 2 })
 
       if (this.readerMessage.length > 0) {
         Text(this.readerMessage)
@@ -1055,14 +984,15 @@ export struct SettingsPage {
           .fontColor(this.readerMessageIsError ?
             $r('app.color.error') : $r('app.color.success'))
           .width('100%')
-          .padding({ top: 6 })
+          .padding({ top: 4 })
       }
     }
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   @Builder
@@ -1074,7 +1004,7 @@ export struct SettingsPage {
         Column({ space: 4 }) {
           Text(this.cacheSizeText)
             .copyOption(CopyOptions.LocalDevice)
-            .fontSize(22)
+            .fontSize(24)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
             .width('100%')
@@ -1087,8 +1017,11 @@ export struct SettingsPage {
         .layoutWeight(1)
 
         Button(this.isCacheBusy ? localized('正在清理…') : localized('清空缓存'))
-          .height(44)
+          .height(42)
+          .padding({ left: 18, right: 18 })
+          .borderRadius(21)
           .fontSize(14)
+          .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.error'))
           .backgroundColor($r('app.color.error_soft'))
           .enabled(!this.isCacheBusy)
@@ -1097,6 +1030,9 @@ export struct SettingsPage {
           })
       }
       .width('100%')
+      .padding(14)
+      .backgroundColor($r('app.color.surface_muted'))
+      .borderRadius(14)
 
       Text(localized('封面和阅读页都会保留在本机，重开同一档案时无需重新下载。清理操作不会影响服务器档案、进度和连接配置。'))
         .copyOption(CopyOptions.LocalDevice)
@@ -1117,8 +1053,9 @@ export struct SettingsPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   @Builder
@@ -1131,7 +1068,7 @@ export struct SettingsPage {
           Text(`${localized('当前版本')} ${this.currentVersion.length > 0 ?
             this.currentVersion : localized('未知')}`)
             .copyOption(CopyOptions.LocalDevice)
-            .fontSize(16)
+            .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
             .width('100%')
@@ -1146,8 +1083,11 @@ export struct SettingsPage {
         .layoutWeight(1)
 
         Button(this.isCheckingUpdate ? localized('检查中…') : localized('检查更新'))
-          .height(44)
-          .fontSize(14)
+          .height(40)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(20)
+          .fontSize(13.5)
+          .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.accent_text'))
           .backgroundColor($r('app.color.accent_soft'))
           .enabled(!this.isCheckingUpdate)
@@ -1175,15 +1115,17 @@ export struct SettingsPage {
           .maxLines(12)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
-          .padding(10)
+          .padding(12)
           .backgroundColor($r('app.color.surface_muted'))
-          .borderRadius(10)
+          .borderRadius(12)
       }
 
       if (this.availableRelease !== undefined && this.availableRelease.pageUrl.length > 0) {
         Button(localized('前往下载'))
           .height(44)
-          .fontSize(14)
+          .borderRadius(22)
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
           .fontColor(Color.White)
           .backgroundColor($r('app.color.accent'))
           .width('100%')
@@ -1195,8 +1137,9 @@ export struct SettingsPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.surface'))
-    .border({ width: 1, color: $r('app.color.divider') })
-    .borderRadius(18)
+    .border({ width: 0.5, color: $r('app.color.card_border') })
+    .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+    .borderRadius(20)
   }
 
   /** Reads the newest published release and compares it with this build. */
@@ -1799,18 +1742,6 @@ export struct SettingsPage {
     return index >= 0 ? index : 0;
   }
 
-  private gridColumnsLabel(): string {
-    const labels: Array<string> = [
-      localized('自动适配'),
-      localized('每行 2 个', '2 per row'),
-      localized('每行 3 个', '3 per row'),
-      localized('每行 4 个', '4 per row'),
-      localized('每行 5 个', '5 per row'),
-      localized('每行 6 个', '6 per row')
-    ];
-    return labels[this.gridColumnsOptionIndex()];
-  }
-
   private currentReaderSettings(): ReaderSettings {
     return new ReaderSettings(
       this.directionIndex,
@@ -1833,46 +1764,6 @@ export struct SettingsPage {
     const values: Array<number> = [0, 1, 2, 3, 5, 8];
     const index: number = values.indexOf(this.preloadPageCount);
     return index >= 0 ? index : 3;
-  }
-
-  private preloadLabel(): string {
-    const labels: Array<string> = [
-      localized('不预加载'),
-      localized('1 页', '1 page'),
-      localized('2 页', '2 pages'),
-      localized('3 页（推荐）'),
-      localized('5 页', '5 pages'),
-      localized('8 页', '8 pages')
-    ];
-    return labels[this.preloadOptionIndex()];
-  }
-
-  private interpolationLabel(): string {
-    const labels: Array<string> = [
-      localized('关闭（最近邻）', 'Off (nearest neighbor)'),
-      localized('低（双线性）', 'Low (bilinear)'),
-      localized('中（MipMap）', 'Medium (MipMap)'),
-      localized('高（三次插值）', 'High (cubic)')
-    ];
-    return labels[Math.min(Math.max(this.interpolationIndex, 0), 3)];
-  }
-
-  private directionLabel(): string {
-    if (this.directionIndex === 1) {
-      return localized('右→左');
-    }
-    return localized('左→右');
-  }
-
-  private readerModeLabel(): string {
-    const labels: Array<string> = [localized('单页阅读'), localized('双页阅读'), localized('瀑布连续阅读')];
-    return labels[this.readerModeIndex] ?? labels[0];
-  }
-
-  private doublePageOffsetLabel(): string {
-    return this.doublePageOffset === 1 ?
-      localized('第 1 页单独、2+3 页…', 'Page 1 alone, then 2+3…') :
-      localized('第 1+2 页、3+4 页…', 'Pages 1+2, 3+4…');
   }
 
   private serverRepository(): ServerConfigRepository {

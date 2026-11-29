@@ -26,6 +26,8 @@ export default class EntryAbility extends UIAbility {
     AppLog.info('ability', 'onCreate');
     AppStorage.setOrCreate('lanarkReaderFullscreen', false);
     AppStorage.setOrCreate(PRIVACY_COVER_KEY, false);
+    AppStorage.setOrCreate('lanarkLastUpdatedCoverId', '');
+    AppStorage.setOrCreate('lanarkLastUpdatedProgress', '');
     try {
       this.context.getApplicationContext()
         .setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);

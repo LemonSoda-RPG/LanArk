@@ -369,6 +369,65 @@ export class LanraragiApiClient {
     }
   }
 
+  /**
+   * Registers one 1-based page of an archive as its new cover thumbnail on the
+   * server (`PUT /api/archives/:id/thumbnail?page=N`).
+   */
+  async updateArchiveThumbnail(archiveId: string, oneBasedPageNumber: number): Promise<void> {
+    if (archiveId.length === 0) {
+      throw new Error(localized('缺少档案 ID', 'The archive ID is missing'));
+    }
+    const page: number = Math.max(Math.floor(oneBasedPageNumber), 1);
+    const url: string =
+      `${this.baseUrl}/api/archives/${encodeURIComponent(archiveId)}/thumbnail?page=${page}`;
+    AppLog.info('http', `PUT /api/archives/${archiveId}/thumbnail?page=${page}`);
+    const request: http.HttpRequest = http.createHttp();
+    try {
+      const response: http.HttpResponse = await request.request(url, {
+        method: http.RequestMethod.PUT,
+        header: this.requestHeaders('application/json'),
+        expectDataType: http.HttpDataType.STRING,
+        usingCache: false,
+        connectTimeout: REQUEST_TIMEOUT_MS,
+        readTimeout: IMAGE_TIMEOUT_MS
+      });
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        const status: string = `${response.responseCode}`;
+        const refused: boolean = status === '401' || status === '403';
+        AppLog.warn('http', `thumbnail PUT ${archiveId} page=${page} -> HTTP ${status}`);
+        throw new Error(`${localized('设置封面返回 HTTP')} ${status}` +
+          (refused ? localized('（API Key 不正确或无权限）', ' (wrong API key or no permission)') : ''));
+      }
+      if (typeof response.result === 'string' && response.result.trim().length > 0) {
+        try {
+          const payload: Record<string, Object> =
+            JSON.parse(response.result) as Record<string, Object>;
+          if (payload['success'] === 0) {
+            const serverError: Object | undefined = payload['error'];
+            if (typeof serverError === 'string' && serverError.length > 0) {
+              throw new Error(serverError);
+            }
+            throw new Error(localized('更新封面失败'));
+          }
+        } catch (parseError) {
+          if (parseError instanceof Error && parseError.message.length > 0 &&
+            !(parseError instanceof SyntaxError)) {
+            throw parseError;
+          }
+        }
+      }
+      AppLog.info('http', `thumbnail PUT ${archiveId} page=${page} ok`);
+    } catch (error) {
+      AppLog.error('http', `thumbnail PUT ${archiveId} failed: ${AppLog.describe(error)}`);
+      if (error instanceof Error && error.message.length > 0) {
+        throw error;
+      }
+      throw new Error(localized('更新封面失败'));
+    } finally {
+      request.destroy();
+    }
+  }
+
   async deleteArchive(archiveId: string): Promise<void> {
     if (archiveId.length === 0) {
       throw new Error(localized('缺少要删除的档案 ID'));

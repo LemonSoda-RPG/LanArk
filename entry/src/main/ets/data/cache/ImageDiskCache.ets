@@ -3,7 +3,8 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { localized } from '../../common/Localization';
 
-const COVER_CACHE_FOLDER_NAME: string = 'lanark-cover-cache-v2';
+const COVER_CACHE_FOLDER_NAME: string = 'lanark-cover-cache-v3';
+const LEGACY_COVER_CACHE_V2_FOLDER_NAME: string = 'lanark-cover-cache-v2';
 const LEGACY_COVER_CACHE_FOLDER_NAME: string = 'lanark-image-cache';
 const READER_CACHE_FOLDER_NAME: string = 'lanark-reader-cache';
 // Separates an archive id from its reading session in a reader-cache folder
@@ -49,9 +50,13 @@ export class ImageDiskCache {
   // Makes the per-session folder suffix unique when two sessions are started
   // within the same millisecond.
   private static sessionSequence: number = 0;
+  // Ensures legacy cover cache cleanup only starts once per process instead of
+  // walking thousands of files on every cover view construction.
+  private static legacyPurgeStarted: boolean = false;
   private readonly filesDir: string;
   private readonly cacheDir: string;
   private readonly coverRootPath: string;
+  private readonly legacyCoverV2RootPath: string;
   private readonly legacyCoverRootPath: string;
   private readonly readerRootPath: string;
   private readonly coverServerPath: string;
@@ -61,6 +66,7 @@ export class ImageDiskCache {
     this.filesDir = context.filesDir;
     this.cacheDir = context.cacheDir;
     this.coverRootPath = `${this.filesDir}/${COVER_CACHE_FOLDER_NAME}`;
+    this.legacyCoverV2RootPath = `${this.filesDir}/${LEGACY_COVER_CACHE_V2_FOLDER_NAME}`;
     this.legacyCoverRootPath = `${this.filesDir}/${LEGACY_COVER_CACHE_FOLDER_NAME}`;
     this.readerRootPath = `${this.cacheDir}/${READER_CACHE_FOLDER_NAME}`;
     const namespace: string = this.serverNamespace(serverUrl);
@@ -76,11 +82,21 @@ export class ImageDiskCache {
   async writeCover(archiveId: string, pixelMap: image.PixelMap): Promise<void> {
     const packer: image.ImagePacker = image.createImagePacker();
     try {
-      const packed: ArrayBuffer = await packer.packToData(pixelMap, {
-        format: 'image/jpeg',
-        quality: 72
-      });
-      this.writeFileIfMissing(this.coverPath(archiveId), packed);
+      let packed: ArrayBuffer | undefined = undefined;
+      try {
+        packed = await packer.packToData(pixelMap, {
+          format: 'image/webp',
+          quality: 88
+        });
+      } catch (webpError) {
+        packed = await packer.packToData(pixelMap, {
+          format: 'image/jpeg',
+          quality: 88
+        });
+      }
+      if (packed !== undefined) {
+        this.writeFileIfMissing(this.coverPath(archiveId), packed);
+      }
     } catch (error) {
       // Cache encoding failures must not interrupt browsing.
     } finally {
@@ -123,6 +139,11 @@ export class ImageDiskCache {
       this.cacheDir
     );
     this.removeValidatedRoot(
+      this.legacyCoverV2RootPath,
+      `${this.filesDir}/${LEGACY_COVER_CACHE_V2_FOLDER_NAME}`,
+      this.filesDir
+    );
+    this.removeValidatedRoot(
       this.legacyCoverRootPath,
       `${this.filesDir}/${LEGACY_COVER_CACHE_FOLDER_NAME}`,
       this.filesDir
@@ -141,6 +162,7 @@ export class ImageDiskCache {
   async clearAllAsync(): Promise<void> {
     await this.removeRootAsync(this.coverRootPath);
     await this.removeRootAsync(this.readerRootPath);
+    await this.removeRootAsync(this.legacyCoverV2RootPath);
     await this.removeRootAsync(this.legacyCoverRootPath);
   }
 
@@ -557,15 +579,12 @@ export class ImageDiskCache {
   }
 
   private purgeLegacyCoverCache(): void {
-    try {
-      this.removeValidatedRoot(
-        this.legacyCoverRootPath,
-        `${this.filesDir}/${LEGACY_COVER_CACHE_FOLDER_NAME}`,
-        this.filesDir
-      );
-    } catch (error) {
-      // A concurrent cover component may already be removing the legacy cache.
+    if (ImageDiskCache.legacyPurgeStarted) {
+      return;
     }
+    ImageDiskCache.legacyPurgeStarted = true;
+    this.removeRootAsync(this.legacyCoverRootPath).catch(() => {});
+    this.removeRootAsync(this.legacyCoverV2RootPath).catch(() => {});
   }
 
   private serverNamespace(serverUrl: string): string {

@@ -2,71 +2,155 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#0F141A"
+      "value": "#0B0E14"
     },
     {
       "name": "page_background",
-      "value": "#0F141A"
+      "value": "#0B0E14"
+    },
+    {
+      "name": "page_bg_fade_strong",
+      "value": "#EB0B0E14"
+    },
+    {
+      "name": "page_bg_fade_mid",
+      "value": "#990B0E14"
+    },
+    {
+      "name": "page_bg_fade_zero",
+      "value": "#000B0E14"
     },
     {
       "name": "surface",
-      "value": "#1A222C"
+      "value": "#161B24"
+    },
+    {
+      "name": "surface_elevated",
+      "value": "#1D2430"
     },
     {
       "name": "surface_muted",
-      "value": "#25303C"
+      "value": "#222936"
+    },
+    {
+      "name": "segment_track",
+      "value": "#0F141C"
+    },
+    {
+      "name": "segment_thumb",
+      "value": "#273244"
+    },
+    {
+      "name": "surface_glass",
+      "value": "#D9161B24"
     },
     {
       "name": "text_primary",
-      "value": "#F2F5F8"
+      "value": "#F1F5F9"
     },
     {
       "name": "text_secondary",
-      "value": "#B6C0CB"
+      "value": "#A9B4C2"
     },
     {
       "name": "text_tertiary",
-      "value": "#8D99A6"
+      "value": "#798696"
     },
     {
       "name": "accent",
-      "value": "#3F7CFF"
+      "value": "#4C8DFF"
     },
     {
       "name": "accent_soft",
-      "value": "#223657"
+      "value": "#1B2D4D"
     },
     {
       "name": "accent_text",
-      "value": "#AFC8FF"
+      "value": "#8AB4FF"
     },
     {
       "name": "success",
-      "value": "#63D68A"
+      "value": "#4ADE80"
     },
     {
       "name": "success_soft",
-      "value": "#183825"
+      "value": "#143322"
+    },
+    {
+      "name": "warning",
+      "value": "#FBBF24"
+    },
+    {
+      "name": "warning_soft",
+      "value": "#3B2A12"
     },
     {
       "name": "error",
-      "value": "#FF9B9B"
+      "value": "#FF7B7B"
     },
     {
       "name": "error_soft",
-      "value": "#402329"
+      "value": "#3D1D22"
     },
     {
       "name": "divider",
-      "value": "#303B47"
+      "value": "#1AFFFFFF"
+    },
+    {
+      "name": "card_border",
+      "value": "#14FFFFFF"
+    },
+    {
+      "name": "card_shadow",
+      "value": "#55000000"
     },
     {
       "name": "extension_text",
-      "value": "#B9C9DA"
+      "value": "#9CB0C9"
     },
     {
       "name": "new_badge",
-      "value": "#F05B43"
+      "value": "#FF6252"
+    },
+    {
+      "name": "tag_artist_bg",
+      "value": "#2B1D42"
+    },
+    {
+      "name": "tag_artist_text",
+      "value": "#D8B4FE"
+    },
+    {
+      "name": "tag_group_bg",
+      "value": "#142E42"
+    },
+    {
+      "name": "tag_group_text",
+      "value": "#7DD3FC"
+    },
+    {
+      "name": "tag_parody_bg",
+      "value": "#3D1A2E"
+    },
+    {
+      "name": "tag_parody_text",
+      "value": "#F9A8D4"
+    },
+    {
+      "name": "tag_character_bg",
+      "value": "#133529"
+    },
+    {
+      "name": "tag_character_text",
+      "value": "#6EE7B7"
+    },
+    {
+      "name": "tag_language_bg",
+      "value": "#3A2B14"
+    },
+    {
+      "name": "tag_language_text",
+      "value": "#FCD34D"
     }
   ]
 }

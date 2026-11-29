@@ -4,6 +4,7 @@ import { installedVersion } from '../../data/update/UpdateChecker';
 import { ServerConfigRepository } from '../../data/config/ServerConfigRepository';
 import { ServerConfig } from '../../domain/model/LanraragiModels';
 import { localized } from '../../common/Localization';
+import { PageTopBar } from '../../common/UiComponents';
 import { common } from '@kit.AbilityKit';
 
 /**
@@ -96,42 +97,23 @@ export struct LogPage {
 
   build() {
     NavDestination() {
-      Column({ space: 10 }) {
-        Row({ space: 10 }) {
-          Button() {
-            Image($r('app.media.icon_chevron_left'))
-              .width(21)
-              .height(21)
-              .renderMode(ImageRenderMode.Template)
-              .fillColor($r('app.color.text_primary'))
-          }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor($r('app.color.surface'))
-          .border({ width: 1, color: $r('app.color.divider') })
-          .accessibilityText(localized('返回设置'))
-          .onClick(() => {
+      Column({ space: 12 }) {
+        PageTopBar({
+          title: localized('诊断日志'),
+          subtitle: `${this.lines.length} ${localized('条记录', 'entries')}`,
+          backAccessibilityText: localized('返回设置'),
+          onBack: (): void => {
             this.pathStack.pop();
-          })
-
-          Text(localized('诊断日志'))
-            .copyOption(CopyOptions.LocalDevice)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .layoutWeight(1)
-        }
-        .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
+          }
+        })
+          .padding({ left: 16, right: 16, top: 4 })
 
         Text(localized('遇到问题时，把这里的内容复制发送，就可以定位问题。日志不包含 API Key。',
           'When something goes wrong, copy this and send it along. The log never contains the API key.'))
           .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
+          .fontSize(12.5)
           .lineHeight(18)
-          .fontColor($r('app.color.text_tertiary'))
+          .fontColor($r('app.color.text_secondary'))
           .width('100%')
           .padding({ left: 16, right: 16 })
 
@@ -139,8 +121,10 @@ export struct LogPage {
           Button(localized('复制全部'))
             .height(44)
             .layoutWeight(1)
-            .fontSize(15)
+            .borderRadius(22)
+            .fontSize(14.5)
             .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
             .backgroundColor($r('app.color.accent'))
             .onClick(() => {
               this.copyAll();
@@ -148,7 +132,10 @@ export struct LogPage {
 
           Button(localized('清空'))
             .height(44)
+            .padding({ left: 20, right: 20 })
+            .borderRadius(22)
             .fontSize(14)
+            .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.error'))
             .backgroundColor($r('app.color.error_soft'))
             .onClick(() => {
@@ -164,25 +151,19 @@ export struct LogPage {
             .fontSize(13)
             .fontColor($r('app.color.success'))
             .width('100%')
-            .padding(10)
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .backgroundColor($r('app.color.success_soft'))
-            .borderRadius(10)
+            .borderRadius(12)
             .margin({ left: 16, right: 16 })
         }
 
-        Text(`${this.lines.length} ${localized('条记录', 'entries')}`)
-          .copyOption(CopyOptions.LocalDevice)
-          .fontSize(12)
-          .fontColor($r('app.color.text_tertiary'))
-          .width('100%')
-          .padding({ left: 16, right: 16 })
-
-        List({ space: 2 }) {
+        List({ space: 4 }) {
           ForEach(this.lines, (line: string) => {
             ListItem() {
               Text(line)
                 .copyOption(CopyOptions.LocalDevice)
                 .fontSize(11)
+                .lineHeight(16)
                 .fontFamily('monospace')
                 .fontColor(this.levelColor(AppLog.levelOf(line)))
                 .width('100%')
@@ -192,17 +173,20 @@ export struct LogPage {
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
-        .padding({ left: 16, right: 16, bottom: 24 })
+        .edgeEffect(EdgeEffect.Spring)
+        .padding({ left: 14, right: 14, top: 12, bottom: 20 })
         .backgroundColor($r('app.color.surface'))
-        .borderRadius(14)
-        .margin({ left: 16, right: 16 })
+        .border({ width: 0.5, color: $r('app.color.card_border') })
+        .shadow({ radius: 14, color: $r('app.color.card_shadow'), offsetX: 0, offsetY: 4 })
+        .borderRadius(18)
+        .margin({ left: 16, right: 16, bottom: 16 })
       }
       .width('100%')
       .height('100%')
-      .padding({ top: 6 })
+      .constraintSize({ maxWidth: 880 })
       .backgroundColor($r('app.color.page_background'))
     }
-    .title(localized('诊断日志'))
+    .hideTitleBar(true)
     .backgroundColor($r('app.color.page_background'))
   }
 }
