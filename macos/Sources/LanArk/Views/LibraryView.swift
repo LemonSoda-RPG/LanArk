@@ -30,7 +30,7 @@ struct LibraryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background.ignoresSafeArea())
-        .navigationTitle("\(appState.activeCategoryName) (\(appState.totalCount))")
+        .navigationTitle(appState.activeReader == nil ? "\(appState.activeCategoryName) (\(appState.totalCount))" : "")
         .searchable(text: $appState.searchText, prompt: "搜索标题或标签…")
         .onChange(of: appState.searchText) { _, _ in
             appState.scheduleSearch()

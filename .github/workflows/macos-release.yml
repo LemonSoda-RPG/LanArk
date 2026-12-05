@@ -1,0 +1,110 @@
+name: Build & Release macOS
+
+on:
+  push:
+    tags:
+      - 'macos-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'macOS 版本号（例如 1.0.0，留空则自动读取 build_app.sh 中的默认版本）'
+        required: false
+        default: ''
+        type: string
+      notes:
+        description: '可选：本次更新说明（留空则自动生成）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build macOS DMG & Publish Release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#macos-v}"
+            VERSION="${VERSION#macos-}"
+          else
+            INPUT_VER="${{ github.event.inputs.version }}"
+            INPUT_VER="${INPUT_VER#macos-v}"
+            INPUT_VER="${INPUT_VER#v}"
+            if [ -n "$INPUT_VER" ]; then
+              VERSION="$INPUT_VER"
+            else
+              VERSION="$(grep -E '^APP_VERSION=' macos/build_app.sh | head -n 1 | sed -E 's/.*:-([^}]+)\}.*/\1/; s/"//g; s/APP_VERSION=//')"
+            fi
+            TAG="macos-v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved macOS release: tag=${TAG}, version=${VERSION}"
+
+      - name: Build LanArk.app and LanArk-macOS.dmg
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x macos/build_app.sh
+          ./macos/build_app.sh
+          ls -lh "macos/dist/LanArk-macOS-${APP_VERSION}.dmg"
+
+      - name: Prepare Release Notes
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          CUSTOM_NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CUSTOM_NOTES" ]; then
+            printf '%s\n' "$CUSTOM_NOTES" > /tmp/release_notes.md
+          else
+            cat > /tmp/release_notes.md << EOF
+          ## LanArk for macOS v${APP_VERSION}
+
+          原生 SwiftUI 打造的 LANraragi macOS 客户端（支持 macOS 14.0+，零第三方依赖）。
+
+          ### 安装方式
+          1. 下载下方 \`LanArk-macOS-${APP_VERSION}.dmg\` 并双击打开。
+          2. 将 **LanArk** 图标拖入右侧 **Applications** 文件夹即可完成安装。
+          3. 已安装旧版的用户可直接在应用内点击 **「设置 → 应用更新 (GitHub) → 检查更新」** 一键升级。
+          EOF
+          fi
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          DMG_FILE="macos/dist/LanArk-macOS-${APP_VERSION}.dmg"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; updating asset and notes..."
+            gh release upload "$TAG" "$DMG_FILE" --clobber
+            gh release edit "$TAG" \
+              --title "LanArk for macOS v${APP_VERSION}" \
+              --notes-file /tmp/release_notes.md
+          else
+            gh release create "$TAG" "$DMG_FILE" \
+              --target "${GITHUB_SHA}" \
+              --title "LanArk for macOS v${APP_VERSION}" \
+              --notes-file /tmp/release_notes.md \
+              --latest=false
+          fi

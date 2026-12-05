@@ -319,6 +319,7 @@ struct ReaderView: View {
                 Text(session.archive.title)
                     .font(.headline)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if session.isOffline {
                     Text("离线模式")
                         .font(.caption2)
@@ -327,10 +328,13 @@ struct ReaderView: View {
                     Text("\(tankName) · 第 \(idx + 1)/\(session.tankoubonVolumes.count) 卷")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
+            .frame(minWidth: 60, alignment: .leading)
+            .layoutPriority(-1)
 
-            Spacer()
+            Spacer(minLength: 8)
 
             // Tankoubon continuous volume controls
             if hasPreviousVolume || hasNextVolume {
@@ -351,15 +355,18 @@ struct ReaderView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
             }
 
-            Picker("模式", selection: $appState.readerSettings.mode) {
+            Picker("阅读模式", selection: $appState.readerSettings.mode) {
                 ForEach(ReaderMode.allCases) { m in
-                    Label(m.label, systemImage: m.systemImage).tag(m)
+                    Text(m.label).tag(m)
                 }
             }
+            .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 200)
+            .fixedSize()
+            .help("切换阅读模式（单页 / 双页 / 瀑布流）")
 
             // Quick Bookmark
             if !session.isOffline {

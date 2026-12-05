@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# macOS 客户端独立版本号（与鸿蒙端版本号分开管理；GitHub Release 标签请使用 macos-v${APP_VERSION}）
+APP_VERSION="${APP_VERSION:-1.0.0}"
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 MODE="${1:-all}"
 APP_DIR="$SCRIPT_DIR/dist/LanArk.app"
-DMG_PATH="$SCRIPT_DIR/dist/LanArk.dmg"
+DMG_PATH="$SCRIPT_DIR/dist/LanArk-macOS-${APP_VERSION}.dmg"
 
 if [ "$MODE" != "--dmg-only" ]; then
-    echo "Building LanArk (release)..."
+    echo "Building LanArk for macOS v${APP_VERSION} (release)..."
     swift build -c release
 
     BIN_PATH="$(swift build -c release --show-bin-path)/LanArk"
@@ -24,7 +27,7 @@ if [ "$MODE" != "--dmg-only" ]; then
         cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
     fi
 
-    cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+    cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -46,9 +49,9 @@ if [ "$MODE" != "--dmg-only" ]; then
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -72,7 +75,7 @@ else
 fi
 
 if [ "$MODE" != "--no-dmg" ]; then
-    echo "Packaging LanArk.dmg..."
+    echo "Packaging $(basename "$DMG_PATH")..."
     DMG_STAGING="$(mktemp -d "${TMPDIR:-/tmp}/lanark-dmg.XXXXXX")"
     trap 'rm -rf "$DMG_STAGING"' EXIT
     cp -R "$APP_DIR" "$DMG_STAGING/LanArk.app"
@@ -86,6 +89,7 @@ if [ "$MODE" != "--no-dmg" ]; then
         "$DMG_PATH"
     echo "Done! App bundle: $APP_DIR"
     echo "Done! DMG installer: $DMG_PATH"
+    echo "GitHub Release tag suggestion: macos-v${APP_VERSION}"
 else
     echo "Done! App bundle created at: $APP_DIR"
 fi

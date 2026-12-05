@@ -111,7 +111,7 @@ struct MainView: View {
                     }
                 }
             } header: {
-                HStack {
+                HStack(alignment: .center, spacing: 6) {
                     Text("分类与收藏")
                     Spacer()
                     if appState.activeProfile != nil {
@@ -122,11 +122,12 @@ struct MainView: View {
                             Image(systemName: "folder.badge.plus")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.accent)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
                                 .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
                         }
                         .buttonStyle(.plain)
+                        .padding(.trailing, 8)
                         .help("新建分类")
                     }
                 }
@@ -178,55 +179,100 @@ struct MainView: View {
 }
 
 /// Synchronously toggles the window toolbar and title bar visibility without animations or styleMask mutations,
-/// preventing full-screen safe-area corruption on exit and titlebar flicker on entry.
+/// preventing full-screen safe-area corruption on exit, titlebar flicker on entry, and SwiftUI navigationTitle
+/// re-assertions while reading (e.g. when HistoryView updates its count after recording progress).
 private struct ReaderWindowConfigurator: NSViewRepresentable {
     let isReading: Bool
 
+    @MainActor
+    final class Coordinator {
+        var isReading: Bool = false
+        private weak var observedWindow: NSWindow?
+        private var titleVisibilityObs: NSKeyValueObservation?
+        private var toolbarVisibleObs: NSKeyValueObservation?
+        private var isApplying = false
+
+        @MainActor
+        func attach(to window: NSWindow?, isReading: Bool) {
+            self.isReading = isReading
+            TagHoverPanelController.shared.isSuppressed = isReading
+            guard let window else { return }
+
+            if observedWindow !== window {
+                observedWindow = window
+                titleVisibilityObs = window.observe(\.titleVisibility, options: [.new]) { [weak self, weak window] _, _ in
+                    Task { @MainActor [weak self, weak window] in
+                        guard let self, let window, self.isReading, !self.isApplying else { return }
+                        if window.titleVisibility != .hidden {
+                            self.apply(to: window, isReading: true)
+                        }
+                    }
+                }
+                toolbarVisibleObs = window.observe(\.toolbar?.isVisible, options: [.new]) { [weak self, weak window] _, _ in
+                    Task { @MainActor [weak self, weak window] in
+                        guard let self, let window, self.isReading, !self.isApplying else { return }
+                        if window.toolbar?.isVisible != false {
+                            self.apply(to: window, isReading: true)
+                        }
+                    }
+                }
+            }
+
+            apply(to: window, isReading: isReading)
+        }
+
+        @MainActor
+        private func apply(to window: NSWindow, isReading: Bool) {
+            isApplying = true
+            defer { isApplying = false }
+
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 0
+            NSAnimationContext.current.allowsImplicitAnimation = false
+            if isReading {
+                if window.toolbar?.isVisible != false {
+                    window.toolbar?.isVisible = false
+                }
+                if window.titleVisibility != .hidden {
+                    window.titleVisibility = .hidden
+                }
+                if !window.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = true
+                }
+            } else {
+                if window.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = false
+                }
+                if window.titleVisibility != .visible {
+                    window.titleVisibility = .visible
+                }
+                if window.toolbar?.isVisible != true {
+                    window.toolbar?.isVisible = true
+                }
+            }
+            NSAnimationContext.endGrouping()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        let reading = isReading
+        let coordinator = context.coordinator
         if let window = view.window {
-            apply(to: window)
+            coordinator.attach(to: window, isReading: reading)
         } else {
             DispatchQueue.main.async {
-                apply(to: view.window)
+                coordinator.attach(to: view.window, isReading: reading)
             }
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        if let window = nsView.window {
-            apply(to: window)
-        }
-    }
-
-    private func apply(to window: NSWindow?) {
-        TagHoverPanelController.shared.isSuppressed = isReading
-        guard let window else { return }
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.current.duration = 0
-        NSAnimationContext.current.allowsImplicitAnimation = false
-        if isReading {
-            if window.toolbar?.isVisible != false {
-                window.toolbar?.isVisible = false
-            }
-            if window.titleVisibility != .hidden {
-                window.titleVisibility = .hidden
-            }
-            if !window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = true
-            }
-        } else {
-            if window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = false
-            }
-            if window.titleVisibility != .visible {
-                window.titleVisibility = .visible
-            }
-            if window.toolbar?.isVisible != true {
-                window.toolbar?.isVisible = true
-            }
-        }
-        NSAnimationContext.endGrouping()
+        context.coordinator.attach(to: nsView.window, isReading: isReading)
     }
 }

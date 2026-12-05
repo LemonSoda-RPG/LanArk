@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.themePalette) private var palette
+    @ObservedObject private var updater = AppUpdater.shared
 
     @State private var editingProfileId: String?
     @State private var serverName: String = ""
@@ -25,6 +26,7 @@ struct SettingsView: View {
             librarySection
             readerSection
             serverSection
+            updateSection
             cacheSection
         }
         .formStyle(.grouped)
@@ -275,7 +277,160 @@ struct SettingsView: View {
         } header: {
             Text("LANraragi 服务器")
         } footer: {
-            Text("API Key 仅保存在本机 macOS 钥匙串（Keychain）中，不会写入明文配置文件。")
+            Text("API Key 由应用加密保存在本机应用数据目录中，不会触发 macOS 钥匙串弹窗。")
+        }
+    }
+
+    // MARK: - In-App GitHub Update Section
+
+    private var updateSection: some View {
+        Section {
+            LabeledContent("当前版本") {
+                Text("v\(updater.currentVersion)")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            TextField("GitHub 仓库", text: $updater.repository, prompt: Text("用户名/仓库名，例如 LemonSoda-RPG/LanArk"))
+
+            HStack(spacing: 12) {
+                Button {
+                    Task { await updater.checkForUpdates() }
+                } label: {
+                    if case .checking = updater.state {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查更新…")
+                        }
+                    } else {
+                        Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                .disabled(isUpdaterBusy)
+
+                if let url = URL(string: "https://github.com/\(AppUpdater.normalizeRepo(updater.repository))/releases") {
+                    Link("查看 Releases", destination: url)
+                        .font(.callout)
+                }
+            }
+
+            updateStatusView
+        } header: {
+            Text("应用更新 (GitHub)")
+        } footer: {
+            Text("仅识别标签以 macos-v 开头的 macOS 专属 Release（如 macos-v1.0.1），与鸿蒙版版本号完全隔离；附带 .dmg / .zip 时支持一键下载、替换并重启。")
+        }
+    }
+
+    private var isUpdaterBusy: Bool {
+        switch updater.state {
+        case .checking, .downloading, .installing:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusView: some View {
+        switch updater.state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            EmptyView()
+        case .upToDate(let latestTag, _):
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("已是最新版本（远端最新：\(latestTag)）")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        case .updateAvailable(let release):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .foregroundStyle(palette.accent)
+                    Text("发现新版本：\(release.title) (\(release.tagName))")
+                        .font(.callout.weight(.semibold))
+                }
+
+                if !release.notes.isEmpty {
+                    Text(release.notes)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(8)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                HStack(spacing: 10) {
+                    if release.hasMacAsset {
+                        Button {
+                            updater.downloadAndInstall(release)
+                        } label: {
+                            Label("立即下载并更新", systemImage: "arrow.down.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        if let name = release.assetName {
+                            let sizeStr = release.assetSizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+                            Text(sizeStr.isEmpty ? name : "\(name) (\(sizeStr))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("该 Release 未附带 macOS (.dmg/.zip) 安装包")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let url = URL(string: release.pageUrl) {
+                        Link("打开 Release 页面", destination: url)
+                            .font(.caption)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        case .downloading(let release, let progress, let downloaded, let total):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("正在下载 \(release.assetName ?? release.tagName)…")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Button("取消") {
+                        updater.cancelDownload()
+                    }
+                    .controlSize(.small)
+                }
+                ProgressView(value: progress)
+                HStack {
+                    let dlText = ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .file)
+                    let totalText = total > 0 ? ByteCountFormatter.string(fromByteCount: total, countStyle: .file) : "未知大小"
+                    Text("\(dlText) / \(totalText)")
+                    Spacer()
+                    Text("\(Int(progress * 100))%")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+        case .installing(let text):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        case .failed(let message):
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
         }
     }
 

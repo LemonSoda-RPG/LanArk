@@ -1,6 +1,6 @@
 import Foundation
 
-/// Persists server profiles (URLs & names in UserDefaults, API keys in Keychain),
+/// Persists server profiles (URLs & names in UserDefaults, API keys in app-managed local encrypted storage),
 /// library settings, and reader settings.
 final class SettingsStore {
     static let shared = SettingsStore()

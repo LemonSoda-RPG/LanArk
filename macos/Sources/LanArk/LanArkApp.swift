@@ -26,6 +26,12 @@ struct LanArkApp: App {
         .defaultSize(width: 1220, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    appState.selectSection(.settings)
+                    Task { await AppUpdater.shared.checkForUpdates() }
+                }
+            }
             CommandMenu("档案库") {
                 Button("刷新档案库") {
                     Task { await appState.refreshLibrary(silent: false) }
