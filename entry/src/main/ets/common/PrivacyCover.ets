@@ -11,19 +11,18 @@ export const PRIVACY_COVER_KEY: string = 'lanarkPrivacyCover';
 /**
  * Whether the application should be covered, for one window-stage event.
  *
- * `INACTIVE` is the first signal that the window is losing the foreground, and
- * `PAUSED` follows it when the ability is actually paused; both mean the app is
- * on its way out, and either may be the one that arrives before the system takes
- * the snapshot the task switcher shows. `ACTIVE` and `RESUMED` mean the app is
- * back in front.
+ * Only `PAUSED` and `HIDDEN` turn the cover on: `INACTIVE` also fires when the
+ * user merely pulls down the notification/control shade or opens a transient
+ * system overlay, which caused the whole screen to flash blurred. `PAUSED`
+ * arrives in time before the task switcher captures its snapshot when leaving
+ * the app, and `ACTIVE` / `RESUMED` clear the cover when returning.
  *
  * Returns `undefined` for the events that say nothing about the cover, so the
  * caller leaves it as it is.
  */
 export function privacyCoverForStageEvent(
   event: window.WindowStageEventType): boolean | undefined {
-  if (event === window.WindowStageEventType.INACTIVE ||
-    event === window.WindowStageEventType.PAUSED ||
+  if (event === window.WindowStageEventType.PAUSED ||
     event === window.WindowStageEventType.HIDDEN) {
     return true;
   }
