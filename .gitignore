@@ -30,3 +30,11 @@
 # Machine-local notes and downloaded references
 /AGENTS.local.md
 /.reference/
+
+# macOS Finder metadata, SwiftPM/Xcode user state, build outputs, and local reference repo
+.DS_Store
+*.dmg
+/macos/.build/
+/macos/.swiftpm/
+/macos/dist/
+/LANraragi/
