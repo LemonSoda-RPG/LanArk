@@ -64,6 +64,10 @@ final class LanraragiApiClient: Sendable {
         return normalized
     }
 
+    static func isTankoubonId(_ id: String) -> Bool {
+        id.hasPrefix("TANK_")
+    }
+
     // MARK: - Server Info
 
     func fetchServerInfo() async throws -> ServerInfo {
@@ -312,6 +316,9 @@ final class LanraragiApiClient: Sendable {
     // MARK: - Archive Metadata, ToC, Thumbnails & Stamps
 
     func fetchArchiveMetadata(archiveId: String) async throws -> ArchiveMetadataDetail {
+        if Self.isTankoubonId(archiveId) {
+            return ArchiveMetadataDetail(summary: "", toc: [])
+        }
         let url = try endpointURL("/api/archives/\(encodePath(archiveId))/metadata")
         let (data, response) = try await performRequest(url: url, method: "GET", accept: "application/json", timeout: 20)
         try validateStatus(response)
@@ -338,6 +345,7 @@ final class LanraragiApiClient: Sendable {
     }
 
     func generatePageThumbnails(archiveId: String) async throws {
+        if Self.isTankoubonId(archiveId) { return }
         let url = try endpointURL("/api/archives/\(encodePath(archiveId))/files/thumbnails")
         AppLog.detail("http", "POST /api/archives/\(archiveId)/files/thumbnails")
         let (_, response) = try await performRequest(url: url, method: "POST", accept: "application/json", timeout: 30)
@@ -345,6 +353,7 @@ final class LanraragiApiClient: Sendable {
     }
 
     func fetchStampedPages(archiveId: String) async throws -> [Int] {
+        if Self.isTankoubonId(archiveId) { return [] }
         let url = try endpointURL("/api/archives/\(encodePath(archiveId))/stamps")
         let (data, response) = try await performRequest(url: url, method: "GET", accept: "application/json", timeout: 15)
         try validateStatus(response)
@@ -396,6 +405,13 @@ final class LanraragiApiClient: Sendable {
     // MARK: - Archive Pages & Minion Job
 
     func fetchArchivePagesResult(archiveId: String) async throws -> ArchivePagesResult {
+        try await fetchArchivePagesResultAt(archiveId: archiveId, depth: 0)
+    }
+
+    private func fetchArchivePagesResultAt(archiveId: String, depth: Int) async throws -> ArchivePagesResult {
+        if Self.isTankoubonId(archiveId) {
+            return try await fetchTankoubonPagesResult(tankId: archiveId, depth: depth)
+        }
         let url = try endpointURL("/api/archives/\(encodePath(archiveId))/files")
         AppLog.detail("http", "GET /api/archives/\(archiveId)/files")
         let (data, response) = try await performRequest(url: url, method: "GET", accept: "application/json", timeout: 120)
@@ -407,6 +423,50 @@ final class LanraragiApiClient: Sendable {
         let jobId = payload.job ?? 0
         AppLog.detail("http", "pages ok: \(pages.count) pages, job=\(jobId)")
         return ArchivePagesResult(pages: pages, jobId: jobId)
+    }
+
+    private func fetchTankoubonPagesResult(tankId: String, depth: Int) async throws -> ArchivePagesResult {
+        guard depth < 3 else {
+            throw LanraragiApiError.invalidResponse("单行本嵌套层级过深")
+        }
+        let tank = try await fetchTankoubonFull(id: tankId)
+        let subIds = tank.archives
+        guard !subIds.isEmpty else {
+            throw LanraragiApiError.invalidResponse("单行本不包含任何档案")
+        }
+
+        var subResults = Array<ArchivePagesResult?>(repeating: nil, count: subIds.count)
+        try await withThrowingTaskGroup(of: (Int, ArchivePagesResult).self) { group in
+            for (idx, subId) in subIds.enumerated() {
+                group.addTask { [self] in
+                    let res = try await self.fetchArchivePagesResultAt(archiveId: subId, depth: depth + 1)
+                    return (idx, res)
+                }
+            }
+            for try await (idx, res) in group {
+                subResults[idx] = res
+            }
+        }
+
+        if let preparing = subResults.compactMap({ $0 }).first(where: { $0.isPreparing }) {
+            return ArchivePagesResult(pages: [], jobId: preparing.jobId)
+        }
+
+        var allPages: [ReaderPage] = []
+        for (idx, res) in subResults.enumerated() {
+            guard let res else { continue }
+            let subId = subIds[idx]
+            for p in res.pages {
+                allPages.append(ReaderPage(
+                    path: p.path,
+                    pageNumber: allPages.count + 1,
+                    sourceArchiveId: p.sourceArchiveId ?? subId,
+                    sourcePageNumber: p.sourcePageNumber ?? p.pageNumber
+                ))
+            }
+        }
+        AppLog.detail("http", "tank pages ok: \(allPages.count) pages from \(subIds.count) archives")
+        return ArchivePagesResult(pages: allPages, jobId: 0)
     }
 
     func fetchMinionJobStatus(jobId: Int) async throws -> MinionJobStatus {
@@ -444,6 +504,9 @@ final class LanraragiApiClient: Sendable {
     // MARK: - Images (Thumbnail & Page)
 
     func fetchArchiveThumbnail(archiveId: String, page: Int = 0) async throws -> Data? {
+        if Self.isTankoubonId(archiveId) {
+            return try await fetchTankoubonThumbnail(id: archiveId)
+        }
         let url = try endpointURL("/api/archives/\(encodePath(archiveId))/thumbnail", queryItems: [
             URLQueryItem(name: "no_fallback", value: "true"),
             URLQueryItem(name: "page", value: "\(page)")
@@ -495,18 +558,20 @@ final class LanraragiApiClient: Sendable {
     // MARK: - Progress & Mutations
 
     func updateArchiveProgress(archiveId: String, oneBasedPageNumber: Int) async throws {
-        let url = try endpointURL("/api/archives/\(encodePath(archiveId))/progress/\(oneBasedPageNumber)")
+        let resource = Self.isTankoubonId(archiveId) ? "tankoubons" : "archives"
+        let url = try endpointURL("/api/\(resource)/\(encodePath(archiveId))/progress/\(oneBasedPageNumber)")
         let (_, response) = try await performRequest(url: url, method: "PUT", accept: nil, timeout: 15)
         try validateStatus(response)
-        AppLog.detail("http", "progress PUT \(archiveId.prefix(8))/\(oneBasedPageNumber) ok")
+        AppLog.detail("http", "progress PUT \(resource)/\(archiveId.prefix(8))/\(oneBasedPageNumber) ok")
     }
 
     func deleteArchive(archiveId: String) async throws {
-        let url = try endpointURL("/api/archives/\(encodePath(archiveId))")
-        AppLog.warn("http", "DELETE /api/archives/\(archiveId)")
+        let resource = Self.isTankoubonId(archiveId) ? "tankoubons" : "archives"
+        let url = try endpointURL("/api/\(resource)/\(encodePath(archiveId))")
+        AppLog.warn("http", "DELETE /api/\(resource)/\(archiveId)")
         let (_, response) = try await performRequest(url: url, method: "DELETE", accept: "application/json", timeout: 60)
         try validateStatus(response, refuseHint: true)
-        AppLog.warn("http", "DELETE \(archiveId) succeeded")
+        AppLog.warn("http", "DELETE \(resource)/\(archiveId) succeeded")
     }
 
     // MARK: - Helpers

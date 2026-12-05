@@ -3,16 +3,15 @@ import SwiftUI
 
 struct TankoubonView: View {
     @EnvironmentObject private var appState: AppState
-    @State private var selectedTankId: String?
     @State private var showCreateSheet = false
     @State private var newTankName = ""
     @State private var createError: String?
 
     var body: some View {
         Group {
-            if let tankId = selectedTankId {
+            if let tankId = appState.selectedTankoubonId {
                 TankoubonDetailView(tankId: tankId) {
-                    selectedTankId = nil
+                    appState.closeTankoubonDetail()
                 }
             } else {
                 listBody
@@ -69,11 +68,11 @@ struct TankoubonView: View {
                                 apiKey: appState.activeProfile?.apiKey ?? ""
                             )
                             .onTapGesture {
-                                selectedTankId = tank.id
+                                appState.selectedTankoubonId = tank.id
                             }
                             .contextMenu {
                                 Button("查看合集") {
-                                    selectedTankId = tank.id
+                                    appState.selectedTankoubonId = tank.id
                                 }
                                 Divider()
                                 Button("删除合集", role: .destructive) {
@@ -137,7 +136,7 @@ struct TankoubonView: View {
                             )
                             showCreateSheet = false
                             if !createdId.isEmpty {
-                                selectedTankId = createdId
+                                appState.selectedTankoubonId = createdId
                             }
                         } catch {
                             createError = error.localizedDescription

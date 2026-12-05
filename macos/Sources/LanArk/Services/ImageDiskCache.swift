@@ -12,6 +12,7 @@ struct CachedLibraryIndex: Codable, Sendable {
 /// Bounds concurrent cover/thumbnail fetches so rapid scrolling never floods the server.
 actor RequestConcurrencyLimiter {
     static let covers = RequestConcurrencyLimiter(maxConcurrent: 6)
+    static let readerThumbs = RequestConcurrencyLimiter(maxConcurrent: 6)
     static let pagePreload = RequestConcurrencyLimiter(maxConcurrent: 3)
 
     private let maxConcurrent: Int

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct LibraryView: View {
@@ -7,8 +8,35 @@ struct LibraryView: View {
     @State private var pendingDeleteArchive: ArchiveItem? = nil
     @State private var deleteErrorMessage: String? = nil
 
+    // Multi-select & batch operations
+    @State private var isSelectionMode = false
+    @State private var selectedArchiveIds: Set<String> = []
+    @State private var lastSelectedArchiveId: String? = nil
+    @State private var isBatchOperating = false
+    @State private var batchProgressText: String? = nil
+    @State private var batchStatusBanner: String? = nil
+    @State private var showBatchDeleteConfirm = false
+    @State private var showNewTankSheet = false
+    @State private var newTankName = ""
+
     private var margin: CGFloat {
         CGFloat(max(0, appState.librarySettings.horizontalMargin))
+    }
+
+    private var selectedOrderedIds: [String] {
+        let ordered = appState.visibleArchives.map(\.id).filter { selectedArchiveIds.contains($0) }
+        let orderedSet = Set(ordered)
+        let extras = selectedArchiveIds.filter { !orderedSet.contains($0) }
+        return ordered + extras
+    }
+
+    private var allVisibleSelected: Bool {
+        !appState.visibleArchives.isEmpty && appState.visibleArchives.allSatisfy { selectedArchiveIds.contains($0.id) }
+    }
+
+    private var currentStaticCategory: CategoryItem? {
+        guard !appState.activeCategoryId.isEmpty else { return nil }
+        return appState.staticCategories.first { $0.id == appState.activeCategoryId }
     }
 
     var body: some View {
@@ -26,6 +54,34 @@ struct LibraryView: View {
                 .background(palette.surfaceElevated)
             }
 
+            if isSelectionMode {
+                batchActionBar
+                Divider()
+            }
+
+            if let banner = batchStatusBanner {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(palette.accent)
+                    Text(banner)
+                        .font(.caption)
+                        .foregroundStyle(palette.primaryText)
+                    Spacer()
+                    Button {
+                        batchStatusBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .padding(.horizontal, max(margin, 16))
+                .padding(.vertical, 7)
+                .background(palette.surfaceElevated)
+                Divider()
+            }
+
             contentBody
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -35,8 +91,29 @@ struct LibraryView: View {
         .onChange(of: appState.searchText) { _, _ in
             appState.scheduleSearch()
         }
+        .onChange(of: appState.selectedSection) { _, _ in
+            exitSelectionMode()
+        }
+        .onChange(of: appState.activeServerId) { _, _ in
+            exitSelectionMode()
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    if isSelectionMode {
+                        exitSelectionMode()
+                    } else {
+                        isSelectionMode = true
+                        batchStatusBanner = nil
+                    }
+                } label: {
+                    Label(
+                        isSelectionMode ? "完成多选" : "多选",
+                        systemImage: isSelectionMode ? "checkmark.circle.fill" : "checkmark.circle"
+                    )
+                }
+                .help(isSelectionMode ? "退出批量多选模式" : "批量多选管理（也可按住 ⌘ 点击卡片）")
+
                 Menu {
                     Picker("排序字段", selection: $appState.librarySettings.sortMode) {
                         ForEach(LibrarySortMode.allCases) { mode in
@@ -132,8 +209,24 @@ struct LibraryView: View {
         } message: {
             Text(pendingDeleteArchive?.title ?? "")
         }
+        .confirmationDialog(
+            "确定要从 LANraragi 服务器永久删除选中的 \(selectedArchiveIds.count) 个项目吗？",
+            isPresented: $showBatchDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("永久删除 \(selectedArchiveIds.count) 项", role: .destructive) {
+                let ids = selectedOrderedIds
+                Task { await performBatchDelete(ids: ids) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(batchDeletePreviewMessage)
+        }
+        .sheet(isPresented: $showNewTankSheet) {
+            newTankoubonSheet
+        }
         .alert(
-            "删除失败",
+            "操作提示",
             isPresented: Binding(
                 get: { deleteErrorMessage != nil },
                 set: { if !$0 { deleteErrorMessage = nil } }
@@ -142,6 +235,343 @@ struct LibraryView: View {
             Button("确定", role: .cancel) { deleteErrorMessage = nil }
         } message: {
             Text(deleteErrorMessage ?? "")
+        }
+    }
+
+    // MARK: - Batch Action Bar
+
+    private var batchActionBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Text("已选 \(selectedArchiveIds.count) 项")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(palette.primaryText)
+
+                Button(allVisibleSelected ? "取消全选" : "全选当前 (\(appState.visibleArchives.count))") {
+                    if allVisibleSelected {
+                        selectedArchiveIds.removeAll()
+                        lastSelectedArchiveId = nil
+                    } else {
+                        selectedArchiveIds = Set(appState.visibleArchives.map(\.id))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isBatchOperating || appState.visibleArchives.isEmpty)
+            }
+
+            Spacer()
+
+            if isBatchOperating {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(batchProgressText ?? "正在批量处理…")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
+            } else {
+                // Batch Add to Tankoubon
+                Menu {
+                    if appState.tankoubons.isEmpty {
+                        Text("暂无现有合集")
+                    } else {
+                        ForEach(appState.tankoubons) { tank in
+                            Button {
+                                let ids = selectedOrderedIds
+                                Task { await performBatchAddToTankoubon(ids: ids, tank: tank) }
+                            } label: {
+                                Label(tank.name, systemImage: "books.vertical")
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        newTankName = ""
+                        showNewTankSheet = true
+                    } label: {
+                        Label("新建合集并加入…", systemImage: "plus.circle")
+                    }
+                } label: {
+                    Label("加入合集", systemImage: "books.vertical")
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .disabled(selectedArchiveIds.isEmpty)
+
+                // Batch Category
+                Menu {
+                    if let currentCat = currentStaticCategory {
+                        Button {
+                            let ids = selectedOrderedIds
+                            Task { await performBatchCategory(ids: ids, category: currentCat, add: false) }
+                        } label: {
+                            Label("移出当前分类（\(currentCat.name)）", systemImage: "folder.badge.minus")
+                        }
+                        Divider()
+                    }
+
+                    if appState.staticCategories.isEmpty {
+                        Text("暂无静态分类")
+                    } else {
+                        Menu("加入分类") {
+                            ForEach(appState.staticCategories) { cat in
+                                Button {
+                                    let ids = selectedOrderedIds
+                                    Task { await performBatchCategory(ids: ids, category: cat, add: true) }
+                                } label: {
+                                    Label(cat.name, systemImage: "folder.badge.plus")
+                                }
+                            }
+                        }
+
+                        Menu("移出分类") {
+                            ForEach(appState.staticCategories) { cat in
+                                Button {
+                                    let ids = selectedOrderedIds
+                                    Task { await performBatchCategory(ids: ids, category: cat, add: false) }
+                                } label: {
+                                    Label(cat.name, systemImage: "folder.badge.minus")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("分类", systemImage: "folder")
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .disabled(selectedArchiveIds.isEmpty)
+
+                // Batch Bookmark
+                Menu {
+                    Button {
+                        let ids = selectedOrderedIds
+                        Task { await performBatchBookmark(ids: ids, bookmarked: true) }
+                    } label: {
+                        Label("加入收藏", systemImage: "star.fill")
+                    }
+                    Button {
+                        let ids = selectedOrderedIds
+                        Task { await performBatchBookmark(ids: ids, bookmarked: false) }
+                    } label: {
+                        Label("取消收藏", systemImage: "star.slash")
+                    }
+                } label: {
+                    Label("收藏", systemImage: "star")
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .disabled(selectedArchiveIds.isEmpty)
+
+                // Batch Delete
+                Button(role: .destructive) {
+                    showBatchDeleteConfirm = true
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .controlSize(.small)
+                .disabled(selectedArchiveIds.isEmpty)
+
+                Button("完成") {
+                    exitSelectionMode()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, max(margin, 16))
+        .padding(.vertical, 9)
+        .background(palette.surface)
+    }
+
+    private var newTankoubonSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("新建合集并加入")
+                .font(.headline)
+            Text("将已选中的普通档案（共 \(selectedOrderedIds.filter { !LanraragiApiClient.isTankoubonId($0) }.count) 项）加入新建合集。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("请输入合集名称", text: $newTankName)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("取消") {
+                    showNewTankSheet = false
+                }
+                Button("创建并加入") {
+                    let name = newTankName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let ids = selectedOrderedIds
+                    showNewTankSheet = false
+                    Task { await performBatchCreateTankoubon(name: name, ids: ids) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(newTankName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+
+    private var batchDeletePreviewMessage: String {
+        let matched = appState.visibleArchives.filter { selectedArchiveIds.contains($0.id) }
+        let previewTitles = matched.prefix(3).map(\.title)
+        if matched.count > 3 {
+            return previewTitles.joined(separator: "\n") + "\n…等共 \(selectedArchiveIds.count) 项，删除后无法恢复。"
+        }
+        return previewTitles.joined(separator: "\n")
+    }
+
+    // MARK: - Selection & Batch Actions
+
+    private func exitSelectionMode() {
+        isSelectionMode = false
+        selectedArchiveIds.removeAll()
+        lastSelectedArchiveId = nil
+    }
+
+    private func handleArchiveTap(_ archive: ArchiveItem) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            if !isSelectionMode {
+                isSelectionMode = true
+                batchStatusBanner = nil
+            }
+            toggleSelection(archive.id)
+            return
+        }
+
+        if isSelectionMode {
+            if flags.contains(.shift),
+               let anchorId = lastSelectedArchiveId,
+               let startIdx = appState.visibleArchives.firstIndex(where: { $0.id == anchorId }),
+               let endIdx = appState.visibleArchives.firstIndex(where: { $0.id == archive.id }) {
+                let low = min(startIdx, endIdx)
+                let high = max(startIdx, endIdx)
+                for idx in low...high {
+                    selectedArchiveIds.insert(appState.visibleArchives[idx].id)
+                }
+                lastSelectedArchiveId = archive.id
+            } else {
+                toggleSelection(archive.id)
+            }
+            return
+        }
+
+        appState.openReader(archive: archive)
+    }
+
+    private func toggleSelection(_ archiveId: String) {
+        if selectedArchiveIds.contains(archiveId) {
+            selectedArchiveIds.remove(archiveId)
+        } else {
+            selectedArchiveIds.insert(archiveId)
+        }
+        lastSelectedArchiveId = archiveId
+    }
+
+    private func performBatchBookmark(ids: [String], bookmarked: Bool) async {
+        isBatchOperating = true
+        batchStatusBanner = nil
+        batchProgressText = bookmarked ? "正在加入收藏…" : "正在取消收藏…"
+        let res = await appState.batchSetBookmark(archiveIds: ids, bookmarked: bookmarked) { done, total in
+            batchProgressText = "\(bookmarked ? "加入收藏" : "取消收藏") \(done)/\(total)…"
+        }
+        isBatchOperating = false
+        batchProgressText = nil
+
+        if res.failed > 0 {
+            deleteErrorMessage = "成功 \(res.succeeded) 项，失败 \(res.failed) 项。\(res.lastError ?? "")"
+        } else {
+            batchStatusBanner = bookmarked ? "已将 \(res.succeeded) 项加入收藏" : "已将 \(res.succeeded) 项移出收藏"
+            exitSelectionMode()
+        }
+    }
+
+    private func performBatchCategory(ids: [String], category: CategoryItem, add: Bool) async {
+        isBatchOperating = true
+        batchStatusBanner = nil
+        batchProgressText = add ? "正在加入分类「\(category.name)」…" : "正在移出分类「\(category.name)」…"
+        let res = await appState.batchModifyCategory(archiveIds: ids, categoryId: category.id, add: add) { done, total in
+            batchProgressText = "\(add ? "加入" : "移出")「\(category.name)」 \(done)/\(total)…"
+        }
+        isBatchOperating = false
+        batchProgressText = nil
+
+        if res.failed > 0 {
+            deleteErrorMessage = "成功 \(res.succeeded) 项，失败 \(res.failed) 项。\(res.lastError ?? "")"
+        } else {
+            batchStatusBanner = add
+                ? "已将 \(res.succeeded) 项加入分类「\(category.name)」"
+                : "已将 \(res.succeeded) 项移出分类「\(category.name)」"
+            exitSelectionMode()
+        }
+    }
+
+    private func performBatchAddToTankoubon(ids: [String], tank: TankoubonItem) async {
+        isBatchOperating = true
+        batchStatusBanner = nil
+        batchProgressText = "正在加入合集「\(tank.name)」…"
+        let res = await appState.batchAddToTankoubon(archiveIds: ids, tankoubonId: tank.id) { done, total in
+            batchProgressText = "加入「\(tank.name)」 \(done)/\(total)…"
+        }
+        isBatchOperating = false
+        batchProgressText = nil
+
+        if res.succeeded == 0 && res.lastError != nil {
+            deleteErrorMessage = res.lastError
+        } else if res.failed > 0 {
+            deleteErrorMessage = "成功加入 \(res.succeeded) 项，失败 \(res.failed) 项。\(res.lastError ?? "")"
+        } else {
+            let skipNote = res.skippedTanks > 0 ? "（已跳过 \(res.skippedTanks) 个合集本身）" : ""
+            batchStatusBanner = "已将 \(res.succeeded) 个档案加入合集「\(tank.name)」\(skipNote)"
+            exitSelectionMode()
+        }
+    }
+
+    private func performBatchCreateTankoubon(name: String, ids: [String]) async {
+        isBatchOperating = true
+        batchStatusBanner = nil
+        batchProgressText = "正在创建合集「\(name)」…"
+        do {
+            let res = try await appState.batchCreateTankoubonAndAdd(name: name, archiveIds: ids) { done, total in
+                batchProgressText = "加入「\(name)」 \(done)/\(total)…"
+            }
+            isBatchOperating = false
+            batchProgressText = nil
+            if res.failed > 0 {
+                deleteErrorMessage = "合集已创建，成功加入 \(res.succeeded) 项，失败 \(res.failed) 项。\(res.lastError ?? "")"
+            } else {
+                let skipNote = res.skippedTanks > 0 ? "（已跳过 \(res.skippedTanks) 个合集本身）" : ""
+                batchStatusBanner = "已创建合集「\(name)」并加入 \(res.succeeded) 个档案\(skipNote)"
+                exitSelectionMode()
+            }
+        } catch {
+            isBatchOperating = false
+            batchProgressText = nil
+            deleteErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func performBatchDelete(ids: [String]) async {
+        isBatchOperating = true
+        batchStatusBanner = nil
+        batchProgressText = "正在删除…"
+        let res = await appState.batchDeleteArchives(archiveIds: ids) { done, total in
+            batchProgressText = "正在删除 \(done)/\(total)…"
+        }
+        isBatchOperating = false
+        batchProgressText = nil
+
+        if res.failed > 0 {
+            deleteErrorMessage = "已删除 \(res.succeeded) 项，失败 \(res.failed) 项。\(res.lastError ?? "")"
+            selectedArchiveIds = selectedArchiveIds.filter { id in
+                appState.archives.contains { $0.id == id }
+            }
+        } else {
+            batchStatusBanner = "已永久删除 \(res.succeeded) 项"
+            exitSelectionMode()
         }
     }
 
@@ -286,18 +716,21 @@ struct LibraryView: View {
             VStack(spacing: 16) {
                 LazyVGrid(columns: gridColumns, spacing: 18) {
                     ForEach(appState.visibleArchives) { archive in
+                        let isSelected = selectedArchiveIds.contains(archive.id)
                         ArchiveGridCardView(
                             archive: archive,
                             serverUrl: appState.activeProfile?.serverUrl ?? "",
                             apiKey: appState.activeProfile?.apiKey ?? "",
                             cropCover: appState.librarySettings.coverCrop,
                             isBookmarked: appState.isBookmarked(archive.id),
+                            isSelectionMode: isSelectionMode,
+                            isSelected: isSelected,
                             onToggleBookmark: {
                                 Task { try? await appState.toggleBookmark(archiveId: archive.id) }
                             }
                         )
                         .onTapGesture {
-                            appState.openReader(archive: archive)
+                            handleArchiveTap(archive)
                         }
                         .contextMenu {
                             archiveContextMenu(archive)
@@ -328,7 +761,14 @@ struct LibraryView: View {
         ScrollView {
             LazyVStack(spacing: 10) {
                 ForEach(appState.visibleArchives) { archive in
+                    let isSelected = selectedArchiveIds.contains(archive.id)
                     HStack(spacing: 14) {
+                        if isSelectionMode {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 18))
+                                .foregroundStyle(isSelected ? palette.accent : palette.secondaryText)
+                        }
+
                         ArchiveCoverView(
                             archiveId: archive.id,
                             serverUrl: appState.activeProfile?.serverUrl ?? "",
@@ -364,33 +804,38 @@ struct LibraryView: View {
 
                         Spacer()
 
-                        Button {
-                            Task { try? await appState.toggleBookmark(archiveId: archive.id) }
-                        } label: {
-                            Image(systemName: appState.isBookmarked(archive.id) ? "star.fill" : "star")
-                                .foregroundStyle(appState.isBookmarked(archive.id) ? .yellow : palette.secondaryText)
-                        }
-                        .buttonStyle(.borderless)
-                        .help(appState.isBookmarked(archive.id) ? "取消收藏" : "加入收藏")
+                        if !isSelectionMode {
+                            Button {
+                                Task { try? await appState.toggleBookmark(archiveId: archive.id) }
+                            } label: {
+                                Image(systemName: appState.isBookmarked(archive.id) ? "star.fill" : "star")
+                                    .foregroundStyle(appState.isBookmarked(archive.id) ? .yellow : palette.secondaryText)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(appState.isBookmarked(archive.id) ? "取消收藏" : "加入收藏")
 
-                        Button {
-                            appState.openArchiveInfo(archive)
-                        } label: {
-                            Image(systemName: "info.circle")
-                                .foregroundStyle(palette.secondaryText)
+                            Button {
+                                appState.openArchiveInfo(archive)
+                            } label: {
+                                Image(systemName: "info.circle")
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("档案详情与标签")
                         }
-                        .buttonStyle(.borderless)
-                        .help("档案详情与标签")
                     }
                     .padding(12)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(isSelected ? palette.accent.opacity(0.10) : palette.surface)
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(palette.border, lineWidth: 1)
+                            .stroke(isSelected ? palette.accent : palette.border, lineWidth: isSelected ? 2 : 1)
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        appState.openReader(archive: archive)
+                        handleArchiveTap(archive)
                     }
                     .contextMenu {
                         archiveContextMenu(archive)
@@ -418,6 +863,19 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func archiveContextMenu(_ archive: ArchiveItem) -> some View {
+        Button {
+            if !isSelectionMode {
+                isSelectionMode = true
+                batchStatusBanner = nil
+            }
+            selectedArchiveIds.insert(archive.id)
+            lastSelectedArchiveId = archive.id
+        } label: {
+            Label("多选此项", systemImage: "checkmark.circle")
+        }
+
+        Divider()
+
         Button {
             appState.openReader(archive: archive, fromStart: false)
         } label: {
@@ -460,7 +918,7 @@ struct LibraryView: View {
             }
         }
 
-        if !appState.tankoubons.isEmpty {
+        if !appState.tankoubons.isEmpty && !LanraragiApiClient.isTankoubonId(archive.id) {
             Menu("加入合集 (Tankoubon)") {
                 ForEach(appState.tankoubons) { tank in
                     let inTank = tank.archives.contains(archive.id)
@@ -514,6 +972,8 @@ struct ArchiveGridCardView: View {
     let apiKey: String
     let cropCover: Bool
     var isBookmarked: Bool = false
+    var isSelectionMode: Bool = false
+    var isSelected: Bool = false
     var onToggleBookmark: (() -> Void)? = nil
 
     @State private var isHovered = false
@@ -528,11 +988,21 @@ struct ArchiveGridCardView: View {
                     cropToFill: cropCover,
                     isNew: archive.displayAsNew,
                     progressRatio: archive.progressRatio,
-                    hoverTags: archive.tags
+                    hoverTags: isSelectionMode ? nil : archive.tags
                 )
                 .aspectRatio(0.72, contentMode: .fit)
 
-                if let onToggleBookmark, (isBookmarked || isHovered) {
+                if isSelectionMode {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(isSelected ? palette.accent : .white)
+                        .background(
+                            Circle()
+                                .fill(isSelected ? Color.white : Color.black.opacity(0.45))
+                                .padding(2)
+                        )
+                        .padding(6)
+                } else if let onToggleBookmark, (isBookmarked || isHovered) {
                     Button {
                         onToggleBookmark()
                     } label: {
@@ -564,12 +1034,15 @@ struct ArchiveGridCardView: View {
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(palette.surface)
+                .fill(isSelected ? palette.accent.opacity(0.10) : palette.surface)
                 .shadow(color: .black.opacity(isHovered ? 0.14 : 0.05), radius: isHovered ? 6 : 2, y: 2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(isHovered ? palette.accent.opacity(0.75) : palette.border, lineWidth: 1)
+                .stroke(
+                    isSelected ? palette.accent : (isHovered ? palette.accent.opacity(0.75) : palette.border),
+                    lineWidth: isSelected ? 2.5 : 1
+                )
         )
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {

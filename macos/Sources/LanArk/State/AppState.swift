@@ -51,8 +51,10 @@ struct ArchiveInfoSession: Identifiable {
 final class AppState: ObservableObject {
     // MARK: - Navigation & Overlays
     @Published var selectedSection: SidebarSection = .library
+    @Published var selectedTankoubonId: String? = nil
     @Published var activeReader: ReaderSession?
     @Published var activeInfo: ArchiveInfoSession?
+    private var tankoubonReturnSection: SidebarSection? = nil
 
     // MARK: - Server Profiles
     @Published var serverProfiles: [ServerProfile] = []
@@ -236,6 +238,10 @@ final class AppState: ObservableObject {
     func selectSection(_ section: SidebarSection) {
         let previousCategory = activeCategoryId
         selectedSection = section
+        tankoubonReturnSection = nil
+        if section == .tankoubons {
+            selectedTankoubonId = nil
+        }
         switch section {
         case .library, .category:
             if previousCategory != activeCategoryId {
@@ -566,6 +572,24 @@ final class AppState: ObservableObject {
 
     // MARK: - Reader & Progress
 
+    func openTankoubonDetail(id: String) {
+        if selectedSection != .tankoubons {
+            tankoubonReturnSection = selectedSection
+        }
+        activeInfo = nil
+        activeReader = nil
+        selectedTankoubonId = id
+        selectedSection = .tankoubons
+    }
+
+    func closeTankoubonDetail() {
+        selectedTankoubonId = nil
+        if let back = tankoubonReturnSection {
+            tankoubonReturnSection = nil
+            selectedSection = back
+        }
+    }
+
     func openReader(
         archive: ArchiveItem,
         fromStart: Bool = false,
@@ -573,6 +597,10 @@ final class AppState: ObservableObject {
         tankoubonVolumes: [ArchiveItem] = [],
         tankoubonIndex: Int? = nil
     ) {
+        if LanraragiApiClient.isTankoubonId(archive.id) {
+            openTankoubonDetail(id: archive.id)
+            return
+        }
         guard let profile = activeProfile else { return }
         let latest = archives.first(where: { $0.id == archive.id }) ?? archive
         activeReader = ReaderSession(
@@ -628,5 +656,187 @@ final class AppState: ObservableObject {
         if activeReader?.archive.id == archiveId {
             activeReader = nil
         }
+    }
+
+    // MARK: - Batch Operations
+
+    func batchSetBookmark(
+        archiveIds: [String],
+        bookmarked: Bool,
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async -> (succeeded: Int, failed: Int, lastError: String?) {
+        guard !archiveIds.isEmpty else { return (0, 0, nil) }
+        guard let client = try? makeApiClient() else {
+            return (0, archiveIds.count, "请先配置服务器")
+        }
+
+        var targetCatId = bookmarkCategoryId
+        if targetCatId.isEmpty {
+            guard bookmarked else { return (0, 0, nil) }
+            do {
+                let createdId = try await client.createCategory(name: "收藏夹", search: "", pinned: true)
+                try await client.setBookmarkLink(categoryId: createdId)
+                bookmarkCategoryId = createdId
+                targetCatId = createdId
+            } catch {
+                return (0, archiveIds.count, error.localizedDescription)
+            }
+        }
+
+        var succeeded = 0
+        var failed = 0
+        var lastError: String? = nil
+
+        for (idx, archiveId) in archiveIds.enumerated() {
+            onProgress?(idx + 1, archiveIds.count)
+            do {
+                if bookmarked {
+                    try await client.addArchiveToCategory(categoryId: targetCatId, archiveId: archiveId)
+                } else {
+                    try await client.removeArchiveFromCategory(categoryId: targetCatId, archiveId: archiveId)
+                }
+                succeeded += 1
+            } catch {
+                failed += 1
+                lastError = error.localizedDescription
+            }
+        }
+
+        await reloadCategoriesAndBookmark()
+        if activeCategoryId == targetCatId {
+            await refreshLibrary(silent: true)
+        }
+        return (succeeded, failed, lastError)
+    }
+
+    func batchModifyCategory(
+        archiveIds: [String],
+        categoryId: String,
+        add: Bool,
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async -> (succeeded: Int, failed: Int, lastError: String?) {
+        guard !archiveIds.isEmpty else { return (0, 0, nil) }
+        guard let client = try? makeApiClient() else {
+            return (0, archiveIds.count, "请先配置服务器")
+        }
+
+        var succeeded = 0
+        var failed = 0
+        var lastError: String? = nil
+
+        for (idx, archiveId) in archiveIds.enumerated() {
+            onProgress?(idx + 1, archiveIds.count)
+            do {
+                if add {
+                    try await client.addArchiveToCategory(categoryId: categoryId, archiveId: archiveId)
+                } else {
+                    try await client.removeArchiveFromCategory(categoryId: categoryId, archiveId: archiveId)
+                }
+                succeeded += 1
+            } catch {
+                failed += 1
+                lastError = error.localizedDescription
+            }
+        }
+
+        await reloadCategoriesAndBookmark()
+        if activeCategoryId == categoryId {
+            await refreshLibrary(silent: true)
+        }
+        return (succeeded, failed, lastError)
+    }
+
+    func batchAddToTankoubon(
+        archiveIds: [String],
+        tankoubonId: String,
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async -> (succeeded: Int, failed: Int, skippedTanks: Int, lastError: String?) {
+        let validIds = archiveIds.filter { !LanraragiApiClient.isTankoubonId($0) }
+        let skippedTanks = archiveIds.count - validIds.count
+        guard !validIds.isEmpty else {
+            return (0, 0, skippedTanks, skippedTanks > 0 ? "合集不能再加入到合集中" : nil)
+        }
+        guard let client = try? makeApiClient() else {
+            return (0, validIds.count, skippedTanks, "请先配置服务器")
+        }
+
+        var succeeded = 0
+        var failed = 0
+        var lastError: String? = nil
+
+        for (idx, archiveId) in validIds.enumerated() {
+            onProgress?(idx + 1, validIds.count)
+            do {
+                try await client.addArchiveToTankoubon(tankoubonId: tankoubonId, archiveId: archiveId)
+                succeeded += 1
+            } catch {
+                failed += 1
+                lastError = error.localizedDescription
+            }
+        }
+
+        await loadTankoubons()
+        await refreshLibrary(silent: true)
+        return (succeeded, failed, skippedTanks, lastError)
+    }
+
+    func batchCreateTankoubonAndAdd(
+        name: String,
+        archiveIds: [String],
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async throws -> (succeeded: Int, failed: Int, skippedTanks: Int, lastError: String?) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw LanraragiApiError.invalidResponse("请输入合集名称")
+        }
+        let validIds = archiveIds.filter { !LanraragiApiClient.isTankoubonId($0) }
+        guard !validIds.isEmpty else {
+            throw LanraragiApiError.invalidResponse("合集不能再加入到新合集中，请先选择普通档案")
+        }
+        let newTankId = try await createTankoubon(name: trimmed)
+        return await batchAddToTankoubon(archiveIds: archiveIds, tankoubonId: newTankId, onProgress: onProgress)
+    }
+
+    func batchDeleteArchives(
+        archiveIds: [String],
+        onProgress: ((Int, Int) -> Void)? = nil
+    ) async -> (succeeded: Int, failed: Int, lastError: String?) {
+        guard !archiveIds.isEmpty, let profile = activeProfile else { return (0, 0, nil) }
+        guard let client = try? LanraragiApiClient(serverUrl: profile.serverUrl, apiKey: profile.apiKey) else {
+            return (0, archiveIds.count, "请先配置服务器")
+        }
+
+        var deletedIds = Set<String>()
+        var failed = 0
+        var lastError: String? = nil
+
+        for (idx, archiveId) in archiveIds.enumerated() {
+            onProgress?(idx + 1, archiveIds.count)
+            do {
+                try await client.deleteArchive(archiveId: archiveId)
+                deletedIds.insert(archiveId)
+                ImageDiskCache.shared.removeCover(serverUrl: profile.serverUrl, archiveId: archiveId)
+                ImageDiskCache.shared.clearReaderArchive(archiveId)
+            } catch {
+                failed += 1
+                lastError = error.localizedDescription
+            }
+        }
+
+        if !deletedIds.isEmpty {
+            archives.removeAll { deletedIds.contains($0.id) }
+            randomArchives.removeAll { deletedIds.contains($0.id) }
+            totalCount = max(0, totalCount - deletedIds.count)
+            if let infoId = activeInfo?.archive.id, deletedIds.contains(infoId) {
+                activeInfo = nil
+            }
+            if let readerId = activeReader?.archive.id, deletedIds.contains(readerId) {
+                activeReader = nil
+            }
+            await reloadCategoriesAndBookmark()
+            await loadTankoubons()
+        }
+
+        return (deletedIds.count, failed, lastError)
     }
 }

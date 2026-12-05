@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # macOS 客户端独立版本号（与鸿蒙端版本号分开管理；GitHub Release 标签请使用 macos-v${APP_VERSION}）
-APP_VERSION="${APP_VERSION:-1.0.0}"
+APP_VERSION="${APP_VERSION:-1.0.1}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"

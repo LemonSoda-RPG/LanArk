@@ -442,7 +442,7 @@ struct ReaderView: View {
                 Image(systemName: "slider.horizontal.3")
             }
         }
-        .padding(.leading, isFullScreen ? 14 : 78)
+        .padding(.leading, (isFullScreen || showThumbnailStrip) ? 14 : 78)
         .padding(.trailing, 14)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
@@ -465,7 +465,8 @@ struct ReaderView: View {
                 .buttonStyle(.borderless)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.top, isFullScreen ? 10 : 38)
+            .padding(.bottom, 10)
 
             Divider()
 
@@ -476,7 +477,7 @@ struct ReaderView: View {
                             let thumbWidth = max(thumbnailSidebarWidth - 32, 120)
                             let thumbHeight = thumbWidth * 1.38
                             ReaderThumbnailCell(
-                                pageNumber: page.pageNumber,
+                                page: page,
                                 session: session,
                                 isCurrent: idx == currentIndex,
                                 hasToc: tocEntries.contains { $0.page == page.pageNumber },
@@ -776,9 +777,18 @@ struct ReaderView: View {
         }
         if showThumbnailStrip && !session.isOffline && !thumbnailGenerationRequested {
             thumbnailGenerationRequested = true
+            let targetIds: [String]
+            if LanraragiApiClient.isTankoubonId(session.archive.id) {
+                var seen = Set<String>()
+                targetIds = pages.compactMap { $0.sourceArchiveId }.filter { seen.insert($0).inserted }
+            } else {
+                targetIds = [session.archive.id]
+            }
             Task {
                 if let client = try? LanraragiApiClient(serverUrl: session.serverUrl, apiKey: session.apiKey) {
-                    try? await client.generatePageThumbnails(archiveId: session.archive.id)
+                    for id in targetIds {
+                        try? await client.generatePageThumbnails(archiveId: id)
+                    }
                 }
             }
         }
@@ -1402,7 +1412,7 @@ private struct WaterfallPageCell: View {
 
 private struct ReaderThumbnailCell: View {
     @Environment(\.themePalette) private var palette
-    let pageNumber: Int
+    let page: ReaderPage
     let session: ReaderSession
     let isCurrent: Bool
     let hasToc: Bool
@@ -1411,6 +1421,8 @@ private struct ReaderThumbnailCell: View {
     let height: CGFloat
 
     @State private var thumb: NSImage?
+
+    private var pageNumber: Int { page.pageNumber }
 
     var body: some View {
         let resolved = thumb
@@ -1482,18 +1494,39 @@ private struct ReaderThumbnailCell: View {
             return
         }
         guard let client = try? LanraragiApiClient(serverUrl: session.serverUrl, apiKey: session.apiKey) else { return }
-        let data: Data? = try? await RequestConcurrencyLimiter.covers.withPermit {
-            for attempt in 0..<2 {
-                try Task.checkCancellation()
-                if let fetched = try await client.fetchArchiveThumbnail(archiveId: session.archive.id, page: pageNumber) {
-                    return fetched
+        let fetchArchiveId = page.sourceArchiveId ?? session.archive.id
+        let fetchPageNumber = page.sourcePageNumber ?? pageNumber
+
+        // Retry delays (ms) when LANraragi returns HTTP 202 (thumbnail still generating in Minion).
+        // Sleeping happens OUTSIDE the concurrency permit so waiting cells never block other pages.
+        let retryDelaysMs: [UInt64] = [400, 600, 800, 1000, 1200, 1500, 1500, 2000, 2000, 2000, 2500]
+        var data: Data? = nil
+
+        for attempt in 0...retryDelaysMs.count {
+            guard !Task.isCancelled else { return }
+            do {
+                let fetched: Data? = try await RequestConcurrencyLimiter.readerThumbs.withPermit {
+                    try Task.checkCancellation()
+                    return try await client.fetchArchiveThumbnail(archiveId: fetchArchiveId, page: fetchPageNumber)
                 }
-                if attempt == 0 {
-                    try await Task.sleep(nanoseconds: 800_000_000)
+                if let fetched {
+                    data = fetched
+                    break
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                // Transient error: allow at most 1 retry, otherwise stop.
+                if attempt >= 1 {
+                    return
                 }
             }
-            return nil
+
+            if attempt < retryDelaysMs.count {
+                try? await Task.sleep(nanoseconds: retryDelaysMs[attempt] * 1_000_000)
+            }
         }
+
         guard !Task.isCancelled, let data else { return }
         thumb = await ImageDiskCache.shared.decodeAndCacheReaderThumbAsync(data, archiveId: session.archive.id, pageNumber: pageNumber)
     }

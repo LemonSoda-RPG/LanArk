@@ -47,6 +47,39 @@ struct ArchiveCoverView: View {
                     .padding(6)
             }
 
+            if LanraragiApiClient.isTankoubonId(archiveId) {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 3) {
+                            Image(systemName: "books.vertical.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("合集")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.indigo.opacity(0.94), Color.purple.opacity(0.94)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.white.opacity(0.32), lineWidth: 0.6)
+                        )
+                        .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
+                        .padding(.trailing, 6)
+                        .padding(.bottom, progressRatio > 0 ? 9 : 6)
+                    }
+                }
+            }
+
             if progressRatio > 0 {
                 VStack {
                     Spacer()

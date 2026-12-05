@@ -366,8 +366,23 @@ struct ArchivePagesPayload: Codable, Sendable {
 struct ReaderPage: Codable, Identifiable, Hashable, Sendable {
     let path: String
     let pageNumber: Int
+    /// Underlying sub-archive ID & 1-based local page when flattened from a Tankoubon.
+    let sourceArchiveId: String?
+    let sourcePageNumber: Int?
 
     var id: Int { pageNumber }
+
+    init(
+        path: String,
+        pageNumber: Int,
+        sourceArchiveId: String? = nil,
+        sourcePageNumber: Int? = nil
+    ) {
+        self.path = path
+        self.pageNumber = pageNumber
+        self.sourceArchiveId = sourceArchiveId
+        self.sourcePageNumber = sourcePageNumber
+    }
 }
 
 struct ArchivePagesResult: Sendable {
