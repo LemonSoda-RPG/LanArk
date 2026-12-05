@@ -11,10 +11,15 @@ import {
   ArchiveSearchPayload,
   CategoryItem,
   CategoryPayload,
+  isTankoubonId,
   MinionJobStatus,
   PageThumbnailJobResult,
   ReaderPage,
-  ServerInfo
+  ServerInfo,
+  TankChapter,
+  TankoubonFullPayload,
+  TankoubonListPayload,
+  TankoubonPayload
 } from '../../domain/model/LanraragiModels';
 import { localized } from '../../common/Localization';
 import { AbortableRequest, PageImageQueue } from './PageImageQueue';
@@ -264,7 +269,9 @@ export class LanraragiApiClient {
     page: number = 0,
     abortable: boolean = false
   ): Promise<ArrayBuffer | undefined> {
-    const path: string =
+    // A tankoubon has no archive file; its thumbnail is served by the tank endpoint.
+    const path: string = isTankoubonId(archiveId) ?
+      `/api/tankoubons/${encodeURIComponent(archiveId)}/thumbnail?no_fallback=true` :
       `/api/archives/${encodeURIComponent(archiveId)}/thumbnail?no_fallback=true&page=${page}`;
     return this.fetchImage(this.baseUrl + path, archiveId, page, undefined, false, abortable);
   }
@@ -535,6 +542,14 @@ export class LanraragiApiClient {
    * for it need that job id, which the plain `fetchArchivePages` drops.
    */
   async fetchArchivePagesResult(archiveId: string): Promise<ArchivePagesResult> {
+    return this.fetchArchivePagesResultAt(archiveId, 0);
+  }
+
+  private async fetchArchivePagesResultAt(archiveId: string,
+    depth: number): Promise<ArchivePagesResult> {
+    if (isTankoubonId(archiveId)) {
+      return this.fetchTankoubonPagesResult(archiveId, depth);
+    }
     const encodedId: string = encodeURIComponent(archiveId);
     AppLog.detail('http', `GET /api/archives/${encodedId}/files`);
     const request: http.HttpRequest = http.createHttp();
@@ -575,6 +590,207 @@ export class LanraragiApiClient {
     }
   }
 
+  /** Raw tankoubon records (including contained archive IDs) for management UIs. */
+  async fetchTankoubonRecords(): Promise<Array<TankoubonPayload>> {
+    AppLog.detail('http', 'GET /api/tankoubons?page=-1');
+    const responseText: string = await this.fetchJsonText(
+      '/api/tankoubons?page=-1',
+      localized('单行本列表', 'Tankoubons')
+    );
+    const payload: TankoubonListPayload = JSON.parse(responseText) as TankoubonListPayload;
+    return payload.result ?? [];
+  }
+
+  /** Lists all tankoubons on the server as browsable ArchiveItem cards. */
+  async fetchAllTankoubons(): Promise<Array<ArchiveItem>> {
+    const list: Array<TankoubonPayload> = await this.fetchTankoubonRecords();
+    const enriched: Array<TankoubonPayload> = list.slice();
+    let nextIndex: number = 0;
+    const workerCount: number = Math.min(6, enriched.length);
+    const workers: Array<Promise<void>> = [];
+    for (let worker: number = 0; worker < workerCount; worker += 1) {
+      workers.push((async (): Promise<void> => {
+        while (true) {
+          const index: number = nextIndex;
+          nextIndex += 1;
+          if (index >= enriched.length) {
+            return;
+          }
+          const tank: TankoubonPayload = enriched[index];
+          const hasPageCount: boolean = typeof tank.pagecount === 'number' && tank.pagecount > 0;
+          const hasArchives: boolean = Array.isArray(tank.archives) && tank.archives.length > 0;
+          if (!hasPageCount && hasArchives) {
+            try {
+              enriched[index] = await this.fetchTankoubonPayload(tank.id);
+            } catch (error) {
+              // Keep the basic record if full detail fails for one tankoubon.
+            }
+          }
+        }
+      })());
+    }
+    await Promise.all(workers);
+
+    return enriched.map((tank: TankoubonPayload): ArchiveItem => {
+      let pageCount: number = typeof tank.pagecount === 'number' ? Math.max(tank.pagecount, 0) : 0;
+      if (pageCount === 0 && Array.isArray(tank.full_data)) {
+        for (let i: number = 0; i < tank.full_data.length; i += 1) {
+          pageCount += Math.max(tank.full_data[i].pagecount ?? 0, 0);
+        }
+      }
+      const archivePayload: ArchiveIndexPayload = {
+        arcid: tank.id,
+        extension: 'tank',
+        isnew: false,
+        tags: tank.tags ?? '',
+        summary: tank.summary ?? '',
+        title: (tank.name !== undefined && tank.name.length > 0) ? tank.name : tank.id,
+        pagecount: pageCount,
+        progress: typeof tank.progress === 'number' ? Math.max(tank.progress, 0) : 0,
+        archive_count: Array.isArray(tank.archives) ? tank.archives.length : 0
+      };
+      return new ArchiveItem(archivePayload);
+    });
+  }
+
+  async createTankoubon(name: string): Promise<string> {
+    const trimmedName: string = name.trim();
+    if (trimmedName.length === 0) {
+      throw new Error(localized('请输入单行本名称', 'Please enter a tankoubon name'));
+    }
+    const path: string = `/api/tankoubons?name=${encodeURIComponent(trimmedName)}`;
+    const payload: Record<string, Object> = await this.requestJsonOperation(
+      http.RequestMethod.PUT,
+      path,
+      localized('创建单行本', 'Create tankoubon')
+    );
+    const createdId: Object | undefined = payload['tankoubon_id'];
+    return typeof createdId === 'string' ? createdId : '';
+  }
+
+  async addArchiveToTankoubon(tankoubonId: string, archiveId: string): Promise<void> {
+    const path: string =
+      `/api/tankoubons/${encodeURIComponent(tankoubonId)}/${encodeURIComponent(archiveId)}`;
+    await this.requestJsonOperation(
+      http.RequestMethod.PUT,
+      path,
+      localized('加入单行本', 'Add to tankoubon')
+    );
+  }
+
+  async removeArchiveFromTankoubon(tankoubonId: string, archiveId: string): Promise<void> {
+    const path: string =
+      `/api/tankoubons/${encodeURIComponent(tankoubonId)}/${encodeURIComponent(archiveId)}`;
+    await this.requestJsonOperation(
+      http.RequestMethod.DELETE,
+      path,
+      localized('移出单行本', 'Remove from tankoubon')
+    );
+  }
+
+  private async fetchTankoubonPayload(tankId: string): Promise<TankoubonPayload> {
+    AppLog.detail('http', `GET /api/tankoubons/${tankId}/full`);
+    const responseText: string = await this.fetchJsonText(
+      `/api/tankoubons/${encodeURIComponent(tankId)}/full?page=-1`,
+      localized('单行本', 'Tankoubon')
+    );
+    const payload: TankoubonFullPayload = JSON.parse(responseText) as TankoubonFullPayload;
+    const tank: TankoubonPayload | undefined = payload.result;
+    if (tank === undefined) {
+      throw new Error(localized('单行本数据格式无法识别', 'The tankoubon data could not be parsed'));
+    }
+    return tank;
+  }
+
+  /**
+   * A tankoubon's sub-archives with their page ranges, without downloading the
+   * page lists. The info page uses this to offer a jump target per archive.
+   */
+  async fetchTankoubonChapters(tankId: string): Promise<Array<TankChapter>> {
+    const tank: TankoubonPayload = await this.fetchTankoubonPayload(tankId);
+    const archiveIds: Array<string> = tank.archives ?? [];
+    if (archiveIds.length === 0) {
+      throw new Error(localized('单行本不包含任何档案', 'The tankoubon contains no archives'));
+    }
+    const fullData: Array<ArchiveIndexPayload> = tank.full_data ?? [];
+    const chapters: Array<TankChapter> = [];
+    let startPage: number = 1;
+    for (let index: number = 0; index < archiveIds.length; index += 1) {
+      const archiveId: string = archiveIds[index];
+      const meta: ArchiveIndexPayload | undefined =
+        index < fullData.length ? fullData[index] : undefined;
+      const title: string = meta !== undefined && meta.title.length > 0 ?
+        meta.title : archiveId;
+      const pageCount: number = meta === undefined ? 0 : Math.max(meta.pagecount, 0);
+      chapters.push(new TankChapter(archiveId, title, pageCount, startPage));
+      startPage += pageCount;
+    }
+    return chapters;
+  }
+
+  private async fetchTankoubonPagesResult(tankId: string,
+    depth: number): Promise<ArchivePagesResult> {
+    if (depth >= 3) {
+      throw new Error(localized('单行本嵌套层级过深', 'Tankoubons are nested too deeply'));
+    }
+    const tank: TankoubonPayload = await this.fetchTankoubonPayload(tankId);
+    const archiveIds: Array<string> = tank.archives ?? [];
+    if (archiveIds.length === 0) {
+      throw new Error(localized('单行本不包含任何档案', 'The tankoubon contains no archives'));
+    }
+    const fullData: Array<ArchiveIndexPayload> = tank.full_data ?? [];
+    const results: Array<ArchivePagesResult> =
+      new Array<ArchivePagesResult>(archiveIds.length);
+    let nextIndex: number = 0;
+    const workerCount: number = Math.min(6, archiveIds.length);
+    const workers: Array<Promise<void>> = [];
+    for (let worker: number = 0; worker < workerCount; worker += 1) {
+      workers.push((async (): Promise<void> => {
+        while (true) {
+          const index: number = nextIndex;
+          nextIndex += 1;
+          if (index >= archiveIds.length) {
+            return;
+          }
+          results[index] =
+            await this.fetchArchivePagesResultAt(archiveIds[index], depth + 1);
+        }
+      })());
+    }
+    await Promise.all(workers);
+
+    let preparingJob: number = 0;
+    for (let index: number = 0; index < results.length; index += 1) {
+      if (results[index] !== undefined && results[index].isPreparing) {
+        preparingJob = results[index].jobId;
+        break;
+      }
+    }
+    if (preparingJob > 0) {
+      return new ArchivePagesResult([], preparingJob);
+    }
+
+    const pages: Array<ReaderPage> = [];
+    const chapters: Array<TankChapter> = [];
+    for (let index: number = 0; index < archiveIds.length; index += 1) {
+      const archiveId: string = archiveIds[index];
+      const result: ArchivePagesResult = results[index];
+      const meta: ArchiveIndexPayload | undefined =
+        index < fullData.length ? fullData[index] : undefined;
+      const title: string = meta !== undefined && meta.title.length > 0 ?
+        meta.title : archiveId;
+      const startPage: number = pages.length + 1;
+      chapters.push(new TankChapter(archiveId, title, result.pages.length, startPage));
+      for (let pageIndex: number = 0; pageIndex < result.pages.length;
+        pageIndex += 1) {
+        pages.push(new ReaderPage(result.pages[pageIndex].path, pages.length + 1));
+      }
+    }
+    AppLog.detail('http',
+      `tank pages ok: ${pages.length} pages from ${archiveIds.length} archives`);
+    return new ArchivePagesResult(pages, 0, chapters);
+  }
+
   /**
    * Fetches one page of an archive.
    *
@@ -600,6 +816,7 @@ export class LanraragiApiClient {
   }
 
   async updateArchiveProgress(archiveId: string, oneBasedPageNumber: number): Promise<void> {
+    const resource: string = isTankoubonId(archiveId) ? 'tankoubons' : 'archives';
     const encodedId: string = encodeURIComponent(archiveId);
     const safePage: number = Math.max(Math.floor(oneBasedPageNumber), 1);
     const maxAttempts: number = 3;
@@ -607,7 +824,7 @@ export class LanraragiApiClient {
       const request: http.HttpRequest = http.createHttp();
       try {
         const response: http.HttpResponse = await request.request(
-          `${this.baseUrl}/api/archives/${encodedId}/progress/${safePage}`,
+          `${this.baseUrl}/api/${resource}/${encodedId}/progress/${safePage}`,
           {
             method: http.RequestMethod.PUT,
             header: this.requestHeaders(''),
@@ -641,17 +858,19 @@ export class LanraragiApiClient {
   }
 
   /**
-   * Registers one 1-based page of an archive as its new cover thumbnail on the
-   * server (`PUT /api/archives/:id/thumbnail?page=N`).
+   * Registers one 1-based page of an archive or tankoubon as its new cover
+   * thumbnail on the server (`PUT /api/archives/:id/thumbnail?page=N` or
+   * `PUT /api/tankoubons/:id/thumbnail?page=N`).
    */
   async updateArchiveThumbnail(archiveId: string, oneBasedPageNumber: number): Promise<void> {
     if (archiveId.length === 0) {
       throw new Error(localized('缺少档案 ID', 'The archive ID is missing'));
     }
     const page: number = Math.max(Math.floor(oneBasedPageNumber), 1);
+    const resource: string = isTankoubonId(archiveId) ? 'tankoubons' : 'archives';
     const url: string =
-      `${this.baseUrl}/api/archives/${encodeURIComponent(archiveId)}/thumbnail?page=${page}`;
-    AppLog.info('http', `PUT /api/archives/${archiveId}/thumbnail?page=${page}`);
+      `${this.baseUrl}/api/${resource}/${encodeURIComponent(archiveId)}/thumbnail?page=${page}`;
+    AppLog.info('http', `PUT /api/${resource}/${archiveId}/thumbnail?page=${page}`);
     const request: http.HttpRequest = http.createHttp();
     try {
       const response: http.HttpResponse = await request.request(url, {
@@ -665,7 +884,7 @@ export class LanraragiApiClient {
       if (response.responseCode < 200 || response.responseCode >= 300) {
         const status: string = `${response.responseCode}`;
         const refused: boolean = status === '401' || status === '403';
-        AppLog.warn('http', `thumbnail PUT ${archiveId} page=${page} -> HTTP ${status}`);
+        AppLog.warn('http', `thumbnail PUT ${resource}/${archiveId} page=${page} -> HTTP ${status}`);
         throw new Error(`${localized('设置封面返回 HTTP')} ${status}` +
           (refused ? localized('（API Key 不正确或无权限）', ' (wrong API key or no permission)') : ''));
       }
@@ -687,9 +906,9 @@ export class LanraragiApiClient {
           }
         }
       }
-      AppLog.info('http', `thumbnail PUT ${archiveId} page=${page} ok`);
+      AppLog.info('http', `thumbnail PUT ${resource}/${archiveId} page=${page} ok`);
     } catch (error) {
-      AppLog.error('http', `thumbnail PUT ${archiveId} failed: ${AppLog.describe(error)}`);
+      AppLog.error('http', `thumbnail PUT ${resource}/${archiveId} failed: ${AppLog.describe(error)}`);
       if (error instanceof Error && error.message.length > 0) {
         throw error;
       }
@@ -706,11 +925,12 @@ export class LanraragiApiClient {
     // Deleting from the server cannot be undone, so the attempt, the outcome and
     // the status are all recorded: a report of "it deleted the wrong thing" or
     // "it said deleted but the archive is still there" needs them.
-    AppLog.warn('http', `DELETE /api/archives/${archiveId} (server-side delete requested)`);
+    const resource: string = isTankoubonId(archiveId) ? 'tankoubons' : 'archives';
+    AppLog.warn('http', `DELETE /api/${resource}/${archiveId} (server-side delete requested)`);
     const request: http.HttpRequest = http.createHttp();
     try {
       const response: http.HttpResponse = await request.request(
-        `${this.baseUrl}/api/archives/${encodeURIComponent(archiveId)}`,
+        `${this.baseUrl}/api/${resource}/${encodeURIComponent(archiveId)}`,
         {
           method: http.RequestMethod.DELETE,
           header: this.requestHeaders('application/json'),

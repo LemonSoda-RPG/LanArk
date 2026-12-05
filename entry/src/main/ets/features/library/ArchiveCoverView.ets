@@ -3,6 +3,7 @@ import { image } from '@kit.ImageKit';
 import { ImageDiskCache } from '../../data/cache/ImageDiskCache';
 import { DecodedImageResult, ImageDownsampler } from '../../data/image/ImageDownsampler';
 import { LanraragiApiClient } from '../../data/network/LanraragiApiClient';
+import { archiveTypeLabel } from '../../domain/model/LanraragiModels';
 
 /**
  * Thumbnail for one archive, decoded from the disk cache or the server.
@@ -96,7 +97,7 @@ export struct ArchiveCoverView {
               .color($r('app.color.text_tertiary'))
           }
           if (this.fileExtension.length > 0) {
-            Text(this.fileExtension.toUpperCase())
+            Text(archiveTypeLabel(this.fileExtension))
               .fontSize(10)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.extension_text'))

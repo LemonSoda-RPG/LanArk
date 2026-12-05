@@ -19,6 +19,7 @@ import {
   ArchiveInfoRouteParams,
   ArchiveItem,
   CategoryItem,
+  isTankoubonId,
   ReaderRouteParams,
   ServerConfig,
   ServerInfo
@@ -26,6 +27,7 @@ import {
 import { ArchiveReaderPage } from '../features/reader/ArchiveReaderPage';
 import { ArchiveInfoPage } from '../features/archive/ArchiveInfoPage';
 import { CategoryManagePage } from '../features/category/CategoryManagePage';
+import { TankoubonPickerSheet } from '../features/category/TankoubonPickerSheet';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { LogPage } from '../features/settings/LogPage';
 import { DownloadedArchivesPage } from '../features/download/DownloadedArchivesPage';
@@ -53,6 +55,7 @@ import { EmptyStateView } from '../common/UiComponents';
  * it is actually configured for. Used only until `/api/info` has been read.
  */
 const PAGE_SIZE_PROBE: number = 1000;
+const TANKOUBON_CATEGORY_ID: string = '__TANKOUBONS__';
 
 /**
  * How long the loading indicator stays once a fetch has finished.
@@ -188,6 +191,7 @@ struct Index {
   @State private isBatchDeleting: boolean = false;
   @State private batchDeleteDone: number = 0;
   @State private batchDeleteTotal: number = 0;
+  @State private isTankoubonPickerVisible: boolean = false;
   @State private isCategoryPopupVisible: boolean = false;
   @State private isSortPopupVisible: boolean = false;
   @State private visibleArchiveCount: number = 0;
@@ -203,6 +207,8 @@ struct Index {
   @State private bookmarkCategoryId: string = '';
   @StorageProp('lanarkCategoriesChangedToken') @Watch('onGlobalCategoriesChanged')
   private categoriesChangedToken: string = '';
+  @StorageProp('lanarkTankoubonsChangedToken') @Watch('onGlobalTankoubonsChanged')
+  private tankoubonsChangedToken: string = '';
   @State private selectedCategoryId: string = '';
   @State private selectedCategoryName: string = '全部';
   @State private sortModeIndex: number = 0;
@@ -241,6 +247,9 @@ struct Index {
   // Shown in the header, so it has to be observable: the server reports this
   // total with every page, and it is what the header describes.
   @State private totalCount: number = 0;
+  // Preserves the server-reported total for the unfiltered "全部" listing so
+  // switching to a category and back restores lazy-loading pagination.
+  private fullLibraryTotalCount: number = 0;
   private isLoadingMore: boolean = false;
   // Kept apart from `isLoadingMore`: the fetch may be running while the
   // indicator is deliberately still hidden.
@@ -297,6 +306,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.isTankoubonPickerVisible) {
+      this.isTankoubonPickerVisible = false;
+      return true;
+    }
     if (this.isSelectionMode) {
       if (!this.isBatchDeleting) {
         this.exitSelectionMode();
@@ -364,6 +377,7 @@ struct Index {
         archive: this.archiveInfoParams(param).archive,
         offline: this.archiveInfoParams(param).offline,
         offlineServerUrl: this.archiveInfoParams(param).offlineServerUrl,
+        onOpenChapter: this.archiveInfoParams(param).onOpenChapter,
         onTagSelected: (tag: string): void => {
           this.openSearchForTag(tag);
         },
@@ -1025,6 +1039,24 @@ struct Index {
 
         this.floatingBottomDock()
       }
+
+      if (this.isTankoubonPickerVisible && this.serverUrl.length > 0) {
+        TankoubonPickerSheet({
+          archiveIds: this.selectedNormalArchiveIds(),
+          headerSubtitle: localized(`已选 ${this.selectedNormalArchiveIds().length} 个档案`,
+            `${this.selectedNormalArchiveIds().length} archive(s) selected`),
+          serverUrl: this.serverUrl,
+          apiKey: this.apiKey,
+          darkSurface: false,
+          onChanged: (): void => {
+            this.exitSelectionMode();
+            AppStorage.setOrCreate('lanarkTankoubonsChangedToken', `${Date.now()}`);
+          },
+          onClose: (): void => {
+            this.isTankoubonPickerVisible = false;
+          }
+        })
+      }
     }
     .width('100%')
     .height('100%')
@@ -1067,9 +1099,13 @@ struct Index {
     }
   }
 
+  private selectedNormalArchiveIds(): Array<string> {
+    return this.selectedArchiveIds.filter((id: string) => id.length > 0 && !isTankoubonId(id));
+  }
+
   @Builder
   private selectionActionDock() {
-    Row({ space: 12 }) {
+    Row({ space: 8 }) {
       Row({ space: 8 }) {
         if (this.isBatchDeleting) {
           LoadingProgress()
@@ -1077,12 +1113,12 @@ struct Index {
             .height(18)
             .color($r('app.color.error'))
           Text(`${localized('正在删除')} ${this.batchDeleteDone}/${this.batchDeleteTotal}…`)
-            .fontSize(13.5)
+            .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
         } else {
-          Text(`${localized('已选')} ${this.selectedArchiveIds.length}/${this.visibleArchiveCount}`)
-            .fontSize(13.5)
+          Text(`${localized('已选')} ${this.selectedArchiveIds.length}`)
+            .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_secondary'))
         }
@@ -1091,25 +1127,49 @@ struct Index {
       .alignItems(VerticalAlign.Center)
 
       Button() {
-        Row({ space: 6 }) {
+        Row({ space: 5 }) {
+          Image($r('app.media.icon_category'))
+            .width(15)
+            .height(15)
+            .renderMode(ImageRenderMode.Template)
+            .fillColor(this.selectedNormalArchiveIds().length > 0 && !this.isBatchDeleting ?
+              Color.White : $r('app.color.accent_text'))
+          Text(localized('加入单行本', 'Tankoubon'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.selectedNormalArchiveIds().length > 0 && !this.isBatchDeleting ?
+              Color.White : $r('app.color.accent_text'))
+        }
+        .padding({ left: 13, right: 13 })
+      }
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(this.selectedNormalArchiveIds().length > 0 && !this.isBatchDeleting ?
+        $r('app.color.accent') : $r('app.color.accent_soft'))
+      .enabled(this.selectedNormalArchiveIds().length > 0 && !this.isBatchDeleting)
+      .accessibilityText(localized('将选中档案加入单行本', 'Add selected archives to tankoubon'))
+      .onClick(() => {
+        this.isTankoubonPickerVisible = true;
+      })
+
+      Button() {
+        Row({ space: 5 }) {
           Image($r('app.media.icon_trash'))
-            .width(16)
-            .height(16)
+            .width(15)
+            .height(15)
             .renderMode(ImageRenderMode.Template)
             .fillColor(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting ?
               Color.White : $r('app.color.error'))
-          Text(this.selectedArchiveIds.length > 0 ?
-            `${localized('删除')} (${this.selectedArchiveIds.length})` :
-            localized('删除'))
-            .fontSize(14)
+          Text(localized('删除'))
+            .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting ?
               Color.White : $r('app.color.error'))
         }
-        .padding({ left: 18, right: 18 })
+        .padding({ left: 13, right: 13 })
       }
-      .height(42)
-      .borderRadius(21)
+      .height(40)
+      .borderRadius(20)
       .backgroundColor(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting ?
         $r('app.color.error') : $r('app.color.error_soft'))
       .enabled(this.selectedArchiveIds.length > 0 && !this.isBatchDeleting)
@@ -1119,9 +1179,9 @@ struct Index {
       })
     }
     .width('100%')
-    .constraintSize({ maxWidth: 460 })
-    .padding({ left: 18, right: 12, top: 8, bottom: 8 })
-    .margin({ left: 20, right: 20, bottom: 14 })
+    .constraintSize({ maxWidth: 520 })
+    .padding({ left: 16, right: 10, top: 8, bottom: 8 })
+    .margin({ left: 16, right: 16, bottom: 14 })
     .borderRadius(30)
     .backgroundColor($r('app.color.surface_glass'))
     .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
@@ -1213,6 +1273,9 @@ struct Index {
         ListItem() {
           this.categoryPopupOption(localized('全部'), '', false)
         }
+        ListItem() {
+          this.categoryPopupOption(localized('单行本', 'Tankoubons'), TANKOUBON_CATEGORY_ID, false)
+        }
         ForEach(this.categories, (category: CategoryItem) => {
           ListItem() {
             this.categoryPopupOption(
@@ -1225,7 +1288,7 @@ struct Index {
           `category-popup-${category.id}-${category.name}-${this.bookmarkCategoryId === category.id}`)
       }
       .width('100%')
-      .height(Math.min((this.categories.length + 1) * 44, 320))
+      .height(Math.min((this.categories.length + 2) * 44, 320))
       .scrollBar(BarState.Auto)
 
       Divider()
@@ -1815,6 +1878,9 @@ struct Index {
     }
     this.loadedCount += page.archives.length;
     this.totalCount = page.total > 0 ? page.total : this.loadedCount;
+    if (isUnfiltered) {
+      this.fullLibraryTotalCount = this.totalCount;
+    }
     const toAppend: Array<ArchiveItem> = this.hideCompleted ?
       uniqueNew.filter((archive: ArchiveItem) => archive.readingState !== 2) :
       uniqueNew;
@@ -1842,6 +1908,9 @@ struct Index {
     this.categories = categories;
     this.loadedCount = archives.length;
     this.totalCount = firstPage.total;
+    if (isUnfilteredLibrary) {
+      this.fullLibraryTotalCount = firstPage.total;
+    }
     this.reindexArchiveLookup(isUnfilteredLibrary ? archives : this.completeArchiveIndex.concat(archives));
     // Positions recorded while this refresh was in flight are newer than what
     // the server just reported, so they are folded into the new instances
@@ -2096,7 +2165,7 @@ struct Index {
       } catch (bookmarkError) {
         // Keep previous bookmark id if endpoint fails.
       }
-      if (this.selectedCategoryId.length > 0) {
+      if (this.selectedCategoryId.length > 0 && this.selectedCategoryId !== TANKOUBON_CATEGORY_ID) {
         let matched: CategoryItem | undefined = undefined;
         for (let index: number = 0; index < refreshedCategories.length; index += 1) {
           if (refreshedCategories[index].id === this.selectedCategoryId) {
@@ -2109,7 +2178,7 @@ struct Index {
           this.selectedCategoryName = localized('全部');
           this.allArchives = this.completeArchiveIndex.slice();
           this.loadedCount = this.allArchives.length;
-          this.totalCount = this.allArchives.length;
+          this.totalCount = Math.max(this.fullLibraryTotalCount, this.allArchives.length);
           this.applyArchiveFilter();
         } else {
           this.selectedCategoryName = matched.name;
@@ -2121,6 +2190,30 @@ struct Index {
       }
     } catch (error) {
       // Category refresh will retry on next library reload.
+    }
+  }
+
+  private async onGlobalTankoubonsChanged(): Promise<void> {
+    if (this.serverUrl.length === 0) {
+      return;
+    }
+    try {
+      if (this.selectedCategoryId === TANKOUBON_CATEGORY_ID) {
+        const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+        const tanks: Array<ArchiveItem> = await client.fetchAllTankoubons();
+        this.mergePendingProgress(tanks);
+        for (let i: number = 0; i < tanks.length; i += 1) {
+          this.archiveById.set(tanks[i].id, tanks[i]);
+        }
+        this.allArchives = tanks;
+        this.loadedCount = tanks.length;
+        this.totalCount = tanks.length;
+        this.applyArchiveFilter();
+      } else if (this.selectedCategoryId.length === 0) {
+        await this.reloadLibrary(false);
+      }
+    } catch (error) {
+      // Tankoubon view will refresh on next manual reload.
     }
   }
 
@@ -2137,6 +2230,17 @@ struct Index {
     try {
       if (categoryId.length === 0) {
         this.allArchives = this.completeArchiveIndex.slice();
+      } else if (categoryId === TANKOUBON_CATEGORY_ID) {
+        if (this.serverUrl.length === 0) {
+          throw new Error(localized('请先在设置中配置服务器'));
+        }
+        const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+        const tanks: Array<ArchiveItem> = await client.fetchAllTankoubons();
+        this.mergePendingProgress(tanks);
+        for (let i: number = 0; i < tanks.length; i += 1) {
+          this.archiveById.set(tanks[i].id, tanks[i]);
+        }
+        this.allArchives = tanks;
       } else {
         let selectedCategory: CategoryItem | undefined = undefined;
         for (let index: number = 0; index < this.categories.length; index += 1) {
@@ -2158,7 +2262,9 @@ struct Index {
       // reachable, and the "next page" then appended rows that were already on
       // screen — duplicate ids, and duplicate LazyForEach keys with them.
       this.loadedCount = this.allArchives.length;
-      this.totalCount = this.allArchives.length;
+      this.totalCount = categoryId.length === 0 ?
+        Math.max(this.fullLibraryTotalCount, this.allArchives.length) :
+        this.allArchives.length;
       // Served whole, so any page request still in flight for the previous view
       // must not be appended here.
       this.libraryRequestId += 1;
@@ -2563,6 +2669,10 @@ struct Index {
         });
         this.loadedCount = this.completeArchiveIndex.length;
         this.totalCount = Math.max(this.totalCount - deletedIds.length, this.allArchives.length);
+        this.fullLibraryTotalCount = Math.max(
+          this.fullLibraryTotalCount - deletedIds.length,
+          this.completeArchiveIndex.length
+        );
         this.applyArchiveFilter();
         try {
           this.indexCacheRepository(this.serverUrl).save(
@@ -2736,6 +2846,7 @@ struct Index {
     this.pendingReadTimes = {};
     this.loadedCount = 0;
     this.totalCount = 0;
+    this.fullLibraryTotalCount = 0;
     this.errorMessage = '';
     this.restoreCachedLibrary(config.serverUrl);
     // The library page's own aboutToAppear does not run again when the settings
@@ -2759,6 +2870,7 @@ struct Index {
     this.pendingReadTimes = {};
     this.loadedCount = 0;
     this.totalCount = 0;
+    this.fullLibraryTotalCount = 0;
     this.completeArchiveIndex = [];
     this.allArchives = [];
     this.categories = [];

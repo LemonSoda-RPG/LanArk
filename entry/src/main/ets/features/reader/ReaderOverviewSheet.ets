@@ -6,9 +6,11 @@ import { AppLog } from '../../data/log/AppLog';
 import { LanraragiApiClient } from '../../data/network/LanraragiApiClient';
 import {
   ArchiveTocEntry,
+  isTankoubonId,
   MinionJobStatus,
   PageThumbnailJobResult,
-  ReaderPage
+  ReaderPage,
+  TankChapter
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, localized } from '../../common/Localization';
 import { SegmentedSelector } from '../../common/UiComponents';
@@ -80,6 +82,8 @@ class OverviewPageDataSource implements IDataSource {
 struct PageThumbnailTile {
   archiveId: string = '';
   pageNumber: number = 1;
+  remoteArchiveId: string = '';
+  remotePageNumber: number = 1;
   serverUrl: string = '';
   apiKey: string = '';
   offline: boolean = false;
@@ -215,10 +219,17 @@ struct PageThumbnailTile {
       }
 
       // 2. Otherwise request the server's page thumbnail endpoint.
-      if (buffer === undefined && !this.offline && this.serverUrl.length > 0) {
+      //    For tankoubons, resolve to the underlying sub-archive ID and its
+      //    1-based local page number because /api/archives/:id rejects TANK_*.
+      const fetchArchiveId: string =
+        this.remoteArchiveId.length > 0 ? this.remoteArchiveId : this.archiveId;
+      const fetchPageNumber: number =
+        this.remoteArchiveId.length > 0 ? this.remotePageNumber : this.pageNumber;
+      if (buffer === undefined && !this.offline && this.serverUrl.length > 0 &&
+        !isTankoubonId(fetchArchiveId)) {
         try {
           const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
-          buffer = await client.fetchPageThumbnailFast(this.archiveId, this.pageNumber);
+          buffer = await client.fetchPageThumbnailFast(fetchArchiveId, fetchPageNumber);
           if (buffer !== undefined) {
             fromServerThumb = true;
             this.pendingServerGeneration = false;
@@ -291,6 +302,7 @@ export struct ReaderOverviewSheet {
   apiKey: string = '';
   offline: boolean = false;
   pages: Array<ReaderPage> = [];
+  tankChapters: Array<TankChapter> = [];
   @Prop currentPageNumber: number = 1;
   @Prop initialTabIndex: number = 0;
   @Link tocEntries: Array<ArchiveTocEntry>;
@@ -308,6 +320,7 @@ export struct ReaderOverviewSheet {
   private thumbScroller: Scroller = new Scroller();
   private pollTimer: number = -1;
   private pollCount: number = 0;
+  private pendingJobIds: Array<number> = [];
   private destroyed: boolean = false;
 
   aboutToAppear(): void {
@@ -443,6 +456,8 @@ export struct ReaderOverviewSheet {
             PageThumbnailTile({
               archiveId: this.archiveId,
               pageNumber: page.pageNumber,
+              remoteArchiveId: this.remoteArchiveIdForPage(page.pageNumber),
+              remotePageNumber: this.remotePageNumberForPage(page.pageNumber),
               serverUrl: this.serverUrl,
               apiKey: this.apiKey,
               offline: this.offline,
@@ -644,64 +659,119 @@ export struct ReaderOverviewSheet {
     this.tocInputTitle = '';
   }
 
+  private remoteArchiveIdForPage(globalPageNumber: number): string {
+    for (let i: number = 0; i < this.tankChapters.length; i += 1) {
+      const chapter: TankChapter = this.tankChapters[i];
+      if (globalPageNumber >= chapter.startPage && globalPageNumber <= chapter.endPage) {
+        return chapter.archiveId;
+      }
+    }
+    return this.archiveId;
+  }
+
+  private remotePageNumberForPage(globalPageNumber: number): number {
+    for (let i: number = 0; i < this.tankChapters.length; i += 1) {
+      const chapter: TankChapter = this.tankChapters[i];
+      if (globalPageNumber >= chapter.startPage && globalPageNumber <= chapter.endPage) {
+        return globalPageNumber - chapter.startPage + 1;
+      }
+    }
+    return globalPageNumber;
+  }
+
   private async triggerThumbnailExtraction(): Promise<void> {
     try {
       const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
-      const result: PageThumbnailJobResult =
-        await client.queueArchivePageThumbnails(this.archiveId, false);
+      const targetIds: Array<string> = [];
+      if (isTankoubonId(this.archiveId)) {
+        const seen: Set<string> = new Set<string>();
+        for (let i: number = 0; i < this.tankChapters.length; i += 1) {
+          const arcId: string = this.tankChapters[i].archiveId;
+          if (arcId.length > 0 && !isTankoubonId(arcId) && !seen.has(arcId)) {
+            seen.add(arcId);
+            targetIds.push(arcId);
+          }
+        }
+      } else {
+        targetIds.push(this.archiveId);
+      }
+      if (targetIds.length === 0) {
+        return;
+      }
+      const jobIds: Array<number> = [];
+      for (let i: number = 0; i < targetIds.length; i += 1) {
+        if (this.destroyed) {
+          return;
+        }
+        try {
+          const result: PageThumbnailJobResult =
+            await client.queueArchivePageThumbnails(targetIds[i], false);
+          if (!result.allReady && result.jobId > 0) {
+            jobIds.push(result.jobId);
+          }
+        } catch (itemError) {
+          // Continue queueing remaining sub-archives if one fails.
+        }
+      }
       if (this.destroyed) {
         return;
       }
-      if (result.allReady) {
+      if (jobIds.length === 0) {
         this.isGeneratingThumbs = false;
         return;
       }
-      if (result.jobId > 0) {
-        this.isGeneratingThumbs = true;
-        this.pollCount = 0;
-        this.scheduleThumbnailJobPoll(result.jobId);
-      }
+      this.pendingJobIds = jobIds;
+      this.isGeneratingThumbs = true;
+      this.pollCount = 0;
+      this.scheduleThumbnailJobPoll();
     } catch (error) {
       // Individual tiles still request thumbnails lazily even if batch queueing fails.
     }
   }
 
-  private scheduleThumbnailJobPoll(jobId: number): void {
+  private scheduleThumbnailJobPoll(): void {
     this.stopThumbnailPolling();
-    if (this.destroyed || this.pollCount >= THUMB_JOB_POLL_LIMIT) {
+    if (this.destroyed || this.pollCount >= THUMB_JOB_POLL_LIMIT ||
+      this.pendingJobIds.length === 0) {
       this.isGeneratingThumbs = false;
       return;
     }
     this.pollTimer = setTimeout(() => {
       this.pollTimer = -1;
-      this.pollThumbnailJob(jobId);
+      this.pollThumbnailJobs();
     }, THUMB_JOB_POLL_INTERVAL_MS);
   }
 
-  private async pollThumbnailJob(jobId: number): Promise<void> {
+  private async pollThumbnailJobs(): Promise<void> {
     if (this.destroyed) {
       return;
     }
     this.pollCount += 1;
     try {
       const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
-      const status: MinionJobStatus = await client.fetchMinionJobStatus(jobId);
-      if (this.destroyed) {
-        return;
+      const stillRunning: Array<number> = [];
+      let anyFinished: boolean = false;
+      for (let i: number = 0; i < this.pendingJobIds.length; i += 1) {
+        const jobId: number = this.pendingJobIds[i];
+        const status: MinionJobStatus = await client.fetchMinionJobStatus(jobId);
+        if (this.destroyed) {
+          return;
+        }
+        if (status.isFinished) {
+          anyFinished = true;
+        } else if (!status.isFailed) {
+          stillRunning.push(jobId);
+        }
       }
-      if (status.isFinished) {
-        this.isGeneratingThumbs = false;
+      this.pendingJobIds = stillRunning;
+      if (anyFinished || this.pollCount % 2 === 0) {
         this.thumbRefreshVersion += 1;
-        return;
       }
-      if (status.isFailed) {
+      if (stillRunning.length === 0) {
         this.isGeneratingThumbs = false;
         return;
       }
-      if (this.pollCount % 2 === 0) {
-        this.thumbRefreshVersion += 1;
-      }
-      this.scheduleThumbnailJobPoll(jobId);
+      this.scheduleThumbnailJobPoll();
     } catch (error) {
       this.isGeneratingThumbs = false;
     }

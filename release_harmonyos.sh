@@ -67,10 +67,10 @@ cp "$UNSIGNED_HAP" "$UNSIGNED_OUT"
 echo "未签名发布包就绪："
 ls -lh "$UNSIGNED_OUT"
 
-echo "==> 3/5 提交鸿蒙代码、版本号、忽略规则与发布脚本并推送到 main（不提交 build-profile.json5 与 .sign/）..."
-if [ -n "$(git status --porcelain .gitignore AppScope/app.json5 entry release_harmonyos.sh)" ]; then
-    git add .gitignore AppScope/app.json5 entry release_harmonyos.sh
-    git commit -m "Fix HarmonyOS ArkTS reserved-name warnings and release v${APP_VERSION}"
+echo "==> 3/5 提交鸿蒙代码、版本号、说明文档与发布脚本并推送到 main（不提交 build-profile.json5、.sign/ 与 macos/）..."
+if [ -n "$(git status --porcelain .gitignore AppScope/app.json5 entry README.md README_EN.md release_harmonyos.sh)" ]; then
+    git add .gitignore AppScope/app.json5 entry README.md README_EN.md release_harmonyos.sh
+    git commit -m "Support Tankoubon browsing, reading, management and release v${APP_VERSION}"
 fi
 git push origin main
 
@@ -88,10 +88,15 @@ cat > "$NOTES_FILE" << EOF
 ## LanArk for HarmonyOS ${TAG}
 
 ### 更新内容
-- 全面美化书库、分类、详情页及阅读器界面，重构图片降采样管线并新增设为封面与实时阅读进度显示。
-- 强化安全校验，修复懒加载、重复加载与缓存相关问题，进一步优化内存占用。
-- 新增合集/收藏、阅读器概览面板及批量操作支持。
-- 修复 ArkTS 保留名生命周期警告，并修复下拉通知栏/控制中心时隐私模糊闪烁的问题。
+- **完整支持 Tankoubon（单行本）浏览与阅读**（合并社区 PR #2，感谢 @Quin3328）：支持打开单行本连续阅读、同步单行本进度、展示单行本封面，以及在阅读器和档案信息页中按包含的子档案快速跳转。
+- **新增「单行本」独立视图**：书库左上角分类下拉菜单新增「单行本」入口，可集中查看服务器上的全部单行本。
+- **新增客户端单行本管理功能**：
+  - 书库多选模式新增「加入单行本」按钮，支持将多个档案批量加入已有单行本或直接新建单行本并加入。
+  - 普通档案信息页新增「单行本」管理卡片，可查看所属单行本并勾选加入/移出。
+  - 单行本信息页的「包含档案」列表支持将指定子档案移出单行本（保留服务器原档案）。
+- **修复单行本设为封面返回 400 的问题**：阅读单行本时「设为封面」自动路由至 \`PUT /api/tankoubons/{id}/thumbnail?page=N\`。
+- **修复单行本阅读器缩略图仅显示当前页附近几张的问题**：缩略图面板按单行本子档案分段自动换算各子档案 ID 与局部页码，并批量触发子档案页面缩略图生成。
+- **修复单行本分类页角标与进度显示，以及切回「全部」后无法继续懒加载的问题**。
 
 ### 安装包说明
 - **未签名版本**：\`$(basename "$UNSIGNED_OUT")\`（需使用签名工具重签后安装）
