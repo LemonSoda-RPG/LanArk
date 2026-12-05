@@ -101,9 +101,14 @@ jobs:
             gh release edit "$TAG" \
               --title "LanArk for macOS v${APP_VERSION}" \
               --notes-file /tmp/release_notes.md
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            gh release create "$TAG" "$DMG_FILE" \
+              --verify-tag \
+              --title "LanArk for macOS v${APP_VERSION}" \
+              --notes-file /tmp/release_notes.md \
+              --latest=false
           else
             gh release create "$TAG" "$DMG_FILE" \
-              --target "${GITHUB_SHA}" \
               --title "LanArk for macOS v${APP_VERSION}" \
               --notes-file /tmp/release_notes.md \
               --latest=false
