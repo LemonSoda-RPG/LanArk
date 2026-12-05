@@ -33,7 +33,7 @@ export struct BookmarkPickerSheet {
     this.loadFolders();
   }
 
-  aboutToBeDeleted(): void {
+  aboutToDisappear(): void {
     this.destroyed = true;
   }
 

@@ -96,7 +96,7 @@ struct PageThumbnailTile {
     this.loadThumbnail();
   }
 
-  aboutToBeDeleted(): void {
+  aboutToDisappear(): void {
     this.destroyed = true;
     this.releasePixelMap();
   }
@@ -319,7 +319,7 @@ export struct ReaderOverviewSheet {
     }
   }
 
-  aboutToBeDeleted(): void {
+  aboutToDisappear(): void {
     this.destroyed = true;
     this.stopThumbnailPolling();
   }

@@ -55,7 +55,7 @@ export struct ArchiveInfoPage {
   @State private togglingCategoryId: string = '';
   @State private bookmarkPickerVisible: boolean = false;
   @State private tocEntries: Array<ArchiveTocEntry> = [];
-  @State private isDeleting: boolean = false;
+  @State private isArchiveDeleting: boolean = false;
   @State private deleteError: string = '';
   @State private downloadTask: DownloadTask | undefined = undefined;
   @State private isDownloaded: boolean = false;
@@ -883,12 +883,12 @@ export struct ArchiveInfoPage {
           .borderRadius(12)
       }
 
-      Button(this.isDeleting ? localized('正在删除…') :
+      Button(this.isArchiveDeleting ? localized('正在删除…') :
         (this.isDownloaded || this.offline ? localized('删除本地下载') : localized('删除当前档案')))
         .width('100%')
         .height(46)
         .borderRadius(23)
-        .enabled(!this.isDeleting)
+        .enabled(!this.isArchiveDeleting)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.error'))
@@ -906,7 +906,7 @@ export struct ArchiveInfoPage {
   }
 
   private async confirmDelete(): Promise<void> {
-    if (this.isDeleting || this.archive.id.length === 0) {
+    if (this.isArchiveDeleting || this.archive.id.length === 0) {
       return;
     }
     this.deleteError = '';
@@ -947,7 +947,7 @@ export struct ArchiveInfoPage {
   }
 
   private async deleteArchive(): Promise<void> {
-    this.isDeleting = true;
+    this.isArchiveDeleting = true;
     this.deleteError = '';
     AppLog.warn('archive', `delete requested for ${this.archive.id} ` +
       `"${this.archive.title}" offline=${this.offline} downloaded=${this.isDownloaded}`);
@@ -999,7 +999,7 @@ export struct ArchiveInfoPage {
       AppLog.error('archive', `delete of ${this.archive.id} failed: ${AppLog.describe(error)}`);
       this.deleteError = this.describeError(error);
     } finally {
-      this.isDeleting = false;
+      this.isArchiveDeleting = false;
     }
   }
 

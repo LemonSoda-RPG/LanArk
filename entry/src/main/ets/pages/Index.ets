@@ -1904,7 +1904,7 @@ struct Index {
    * flushing would lose the last page turn of the session, so it is written out
    * here instead.
    */
-  aboutToBeDeleted(): void {
+  aboutToDisappear(): void {
     if (this.indicatorDelayTimer >= 0) {
       clearTimeout(this.indicatorDelayTimer);
       this.indicatorDelayTimer = -1;

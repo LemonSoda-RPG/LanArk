@@ -48,7 +48,7 @@ struct DownloadedCoverView {
     this.loadCover();
   }
 
-  aboutToBeDeleted(): void {
+  aboutToDisappear(): void {
     this.destroyed = true;
     this.releaseCover();
   }

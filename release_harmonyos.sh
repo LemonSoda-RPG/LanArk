@@ -67,10 +67,10 @@ cp "$UNSIGNED_HAP" "$UNSIGNED_OUT"
 echo "未签名发布包就绪："
 ls -lh "$UNSIGNED_OUT"
 
-echo "==> 3/5 提交版本号、忽略规则与发布脚本更新并推送到 main（不提交 build-profile.json5 与 .sign/）..."
-if [ -n "$(git status --porcelain .gitignore AppScope/app.json5 release_harmonyos.sh)" ]; then
-    git add .gitignore AppScope/app.json5 release_harmonyos.sh
-    git commit -m "Bump HarmonyOS version to ${APP_VERSION}"
+echo "==> 3/5 提交鸿蒙代码、版本号、忽略规则与发布脚本并推送到 main（不提交 build-profile.json5 与 .sign/）..."
+if [ -n "$(git status --porcelain .gitignore AppScope/app.json5 entry release_harmonyos.sh)" ]; then
+    git add .gitignore AppScope/app.json5 entry release_harmonyos.sh
+    git commit -m "Fix HarmonyOS ArkTS reserved-name warnings and release v${APP_VERSION}"
 fi
 git push origin main
 

@@ -305,7 +305,7 @@ struct ReaderImageView {
     return this.reportWindowStart > 0 && this.page.pageNumber > this.reportWindowStart;
   }
 
-  aboutToBeDeleted(): void {
+  aboutToDisappear(): void {
     this.destroyed = true;
     if (this.preloadTimer >= 0) {
       clearTimeout(this.preloadTimer);
@@ -851,11 +851,6 @@ export struct ArchiveReaderPage {
   }
 
   aboutToDisappear(): void {
-    this.flushRemoteProgressSync();
-    this.restoreReaderWindow();
-  }
-
-  aboutToBeDeleted(): void {
     // Before anything else: work started for this reader checks this flag after
     // every await, so setting it first keeps later writes off a dead component.
     this.disposed = true;
@@ -870,12 +865,7 @@ export struct ArchiveReaderPage {
       this.extractionTimer = -1;
     }
     this.restoreReaderWindow();
-    // The reader cache exists so a page is not downloaded twice while reading
-    // one document, so it is dropped as soon as that document is closed. It is
-    // not dropped from `aboutToDisappear`: pushing archive information on top of
-    // the reader also triggers that, and the reader is still on the stack.
-    // Explicit downloads are unaffected; they live in OfflineArchiveCache. The
-    // cover cache is not touched either.
+    // Explicit downloads live in OfflineArchiveCache and cover cache is untouched.
     this.clearReaderPageCache();
   }
 
