@@ -26,6 +26,7 @@
 *.app
 *.log
 /.dsh/
+/.sign/
 
 # Machine-local notes and downloaded references
 /AGENTS.local.md
