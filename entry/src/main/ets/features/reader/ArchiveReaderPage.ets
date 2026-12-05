@@ -20,6 +20,7 @@ import {
   ArchivePagesResult,
   ArchiveTocEntry,
   CategoryItem,
+  isTankoubonId,
   ReaderPage,
   ReaderRouteParams,
   ServerConfig,
@@ -249,6 +250,7 @@ struct ReaderImageView {
   // Set by the parent for the page being displayed. Decides whether this page
   // skips the download queue, so it is read before the report window settles.
   @Prop pageIsCurrent: boolean = false;
+  resolvePagePath: ((pageNumber: number) => Promise<string>) | undefined = undefined;
   onZoomChanged: (scale: number) => void = (scale: number): void => {};
   onLoadStateChanged: (pageNumber: number, state: ReaderPageLoadState) => void =
     (pageNumber: number, state: ReaderPageLoadState): void => {};
@@ -520,7 +522,10 @@ struct ReaderImageView {
       clearTimeout(this.preloadTimer);
       this.preloadTimer = -1;
     }
-    if (this.isLoading || this.destroyed || this.page.path.length === 0) {
+    if (this.isLoading || this.destroyed) {
+      return;
+    }
+    if (this.page.path.length === 0 && this.resolvePagePath === undefined) {
       return;
     }
     this.isLoading = true;
@@ -528,6 +533,7 @@ struct ReaderImageView {
     this.progressReceived = 0;
     this.progressTotal = 0;
     this.reportLoadState(ReaderPageLoadState.Loading);
+    let effectivePath: string = this.page.path;
     try {
       const context: common.UIAbilityContext =
         this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -543,13 +549,24 @@ struct ReaderImageView {
       }
       let shouldCache: boolean = false;
       if (buffer === undefined) {
+        if (effectivePath.length === 0 && this.resolvePagePath !== undefined) {
+          effectivePath = await this.resolvePagePath(this.page.pageNumber);
+          if (this.destroyed) {
+            return;
+          }
+          if (effectivePath.length === 0) {
+            throw new Error(localized('获取档案页面失败'));
+          }
+        }
         if (this.serverUrl.length === 0) {
           throw new Error(localized('离线页面不存在，请重新下载档案'));
         }
         const client: LanraragiApiClient =
           new LanraragiApiClient(this.serverUrl, this.apiKey);
+        const resolvedPage: ReaderPage = effectivePath === this.page.path ?
+          this.page : new ReaderPage(effectivePath, this.page.pageNumber);
         buffer = await client.fetchArchivePage(
-          this.page,
+          resolvedPage,
           this.archiveId,
           (receivedBytes: number, totalBytes: number): void => {
             // The request outlives this component: the progress callback can
@@ -594,7 +611,7 @@ struct ReaderImageView {
         // Written before the decode is attempted: a page that fails to load is
         // exactly when the format and dimensions matter.
         AppLog.detail('reader',
-          `page ${this.page.pageNumber} "${this.page.path}" ${buffer.byteLength} bytes ` +
+          `page ${this.page.pageNumber} "${effectivePath}" ${buffer.byteLength} bytes ` +
           `format=${describeImageFormat(buffer)} ${imageInfo.size.width}x${imageInfo.size.height}`);
         const viewportPx: ImageDimensions | undefined = this.resolveViewportPixels();
         const decodedResult: DecodedImageResult | undefined =
@@ -807,6 +824,9 @@ export struct ArchiveReaderPage {
   @State private readerSettingsVisible: boolean = false;
   @State private tankChapters: Array<TankChapter> = [];
   @State private tankChaptersVisible: boolean = false;
+  private tankChapterLoadingTasks: Map<string, Promise<Array<ReaderPage>>> =
+    new Map<string, Promise<Array<ReaderPage>>>();
+  private loadedTankChapterIds: Set<string> = new Set<string>();
   @State private overviewVisible: boolean = false;
   @State private overviewInitialTab: number = 0;
   @State private bookmarkPickerVisible: boolean = false;
@@ -934,6 +954,9 @@ export struct ArchiveReaderPage {
                       reportWindowStart: this.pageNumberAt(this.currentPageIndex),
                       reportWindowEnd: this.preloadWindowEndPageNumber(),
                       pageIsCurrent: page.pageNumber === this.pageNumberAt(this.currentPageIndex),
+                      resolvePagePath: this.tankChapters.length > 0 ?
+                        (pageNumber: number): Promise<string> => this.resolveTankPagePath(pageNumber) :
+                        undefined,
                       onLoadStateChanged: (pageNumber: number, state: ReaderPageLoadState): void => {
                         this.handlePageLoadState(pageNumber, state);
                       }
@@ -1036,6 +1059,9 @@ export struct ArchiveReaderPage {
                   reportWindowStart: this.pageNumberAt(this.currentPageIndex),
                   reportWindowEnd: this.preloadWindowEndPageNumber(),
                   pageIsCurrent: page.pageNumber === this.pageNumberAt(this.currentPageIndex),
+                  resolvePagePath: this.tankChapters.length > 0 ?
+                    (pageNumber: number): Promise<string> => this.resolveTankPagePath(pageNumber) :
+                    undefined,
                   onZoomChanged: (scale: number): void => {
                     this.pageZoomScale = scale;
                   },
@@ -1700,6 +1726,9 @@ export struct ArchiveReaderPage {
           reportWindowStart: this.pageNumberAt(this.currentPageIndex),
           reportWindowEnd: this.preloadWindowEndPageNumber(),
           pageIsCurrent: page.pageNumber === this.pageNumberAt(this.currentPageIndex),
+          resolvePagePath: this.tankChapters.length > 0 ?
+            (pageNumber: number): Promise<string> => this.resolveTankPagePath(pageNumber) :
+            undefined,
           onZoomChanged: (scale: number): void => {
             this.pageZoomScale = scale;
           },
@@ -1876,14 +1905,17 @@ export struct ArchiveReaderPage {
    * but here the requests and the wait would outlive the screen that asked for
    * them — up to the retry limit, roughly two minutes.
    */
-  private async loadPagesFromServer(client: LanraragiApiClient): Promise<ArchivePagesResult> {
+  private async loadSingleArchivePagesFromServer(
+    client: LanraragiApiClient,
+    archiveId: string
+  ): Promise<ArchivePagesResult> {
     let attempts: number = 0;
     while (true) {
       if (this.disposed) {
         return new ArchivePagesResult([]);
       }
       const result: ArchivePagesResult =
-        await client.fetchArchivePagesResult(this.params.archive.id);
+        await client.fetchArchivePagesResult(archiveId);
       // Checked again after the request: the reader may have been closed while
       // it was in flight.
       if (this.disposed) {
@@ -1898,6 +1930,174 @@ export struct ArchiveReaderPage {
       }
       // The job is already running on the server; this is only the wait for it.
       await this.waitForExtraction();
+    }
+  }
+
+  private async loadPagesFromServer(client: LanraragiApiClient): Promise<ArchivePagesResult> {
+    return this.loadSingleArchivePagesFromServer(client, this.params.archive.id);
+  }
+
+  /**
+   * Fast-path for large tankoubons: fetches chapter page ranges in 1 request
+   * (`/api/tankoubons/:id/full`), then loads ONLY the initial chapter's `/files`
+   * so the reader opens immediately. Remaining chapters hydrate on demand.
+   */
+  private async loadTankoubonLazily(
+    client: LanraragiApiClient
+  ): Promise<ArchivePagesResult | undefined> {
+    let chapters: Array<TankChapter> = [];
+    try {
+      chapters = await client.fetchTankoubonChapters(this.params.archive.id);
+    } catch (error) {
+      return undefined;
+    }
+    if (this.disposed || chapters.length === 0) {
+      return undefined;
+    }
+    let totalPages: number = 0;
+    for (let i: number = 0; i < chapters.length; i += 1) {
+      const chapter: TankChapter = chapters[i];
+      if (chapter.pageCount <= 0 || isTankoubonId(chapter.archiveId)) {
+        return undefined;
+      }
+      totalPages += chapter.pageCount;
+    }
+    if (totalPages <= 0) {
+      return undefined;
+    }
+    const skeletonPages: Array<ReaderPage> = new Array<ReaderPage>(totalPages);
+    for (let i: number = 0; i < totalPages; i += 1) {
+      skeletonPages[i] = new ReaderPage('', i + 1);
+    }
+    const startIndex: number = this.initialPageIndex(totalPages);
+    const startPageNum: number = startIndex + 1;
+    let initialChapterIdx: number = 0;
+    for (let i: number = 0; i < chapters.length; i += 1) {
+      if (startPageNum >= chapters[i].startPage && startPageNum <= chapters[i].endPage) {
+        initialChapterIdx = i;
+        break;
+      }
+    }
+    const initialChapter: TankChapter = chapters[initialChapterIdx];
+    const firstResult: ArchivePagesResult =
+      await this.loadSingleArchivePagesFromServer(client, initialChapter.archiveId);
+    if (this.disposed) {
+      return new ArchivePagesResult([]);
+    }
+    if (firstResult.pages.length === 0) {
+      return undefined;
+    }
+    const fillCount: number = Math.min(firstResult.pages.length, initialChapter.pageCount);
+    for (let i: number = 0; i < fillCount; i += 1) {
+      const globalIdx: number = initialChapter.startPage - 1 + i;
+      if (globalIdx >= 0 && globalIdx < skeletonPages.length) {
+        skeletonPages[globalIdx] = new ReaderPage(firstResult.pages[i].path, globalIdx + 1);
+      }
+    }
+    this.loadedTankChapterIds.add(initialChapter.archiveId);
+    AppLog.info('reader',
+      `lazy tank open: ${chapters.length} chapters (${totalPages} pages), ` +
+      `hydrated chapter #${initialChapterIdx + 1} (${initialChapter.archiveId}) first`);
+    return new ArchivePagesResult(skeletonPages, 0, chapters);
+  }
+
+  private chapterForPageNumber(oneBasedPage: number): TankChapter | undefined {
+    for (let i: number = 0; i < this.tankChapters.length; i += 1) {
+      const chapter: TankChapter = this.tankChapters[i];
+      if (oneBasedPage >= chapter.startPage && oneBasedPage <= chapter.endPage) {
+        return chapter;
+      }
+    }
+    return undefined;
+  }
+
+  private async ensureTankChapterLoaded(chapter: TankChapter): Promise<Array<ReaderPage>> {
+    if (this.disposed || this.serverUrl.length === 0) {
+      return [];
+    }
+    if (this.loadedTankChapterIds.has(chapter.archiveId)) {
+      return [];
+    }
+    const inflight: Promise<Array<ReaderPage>> | undefined =
+      this.tankChapterLoadingTasks.get(chapter.archiveId);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+    const task: Promise<Array<ReaderPage>> = (async (): Promise<Array<ReaderPage>> => {
+      try {
+        const client: LanraragiApiClient = new LanraragiApiClient(this.serverUrl, this.apiKey);
+        const result: ArchivePagesResult =
+          await this.loadSingleArchivePagesFromServer(client, chapter.archiveId);
+        if (this.disposed) {
+          return [];
+        }
+        const fillCount: number = Math.min(result.pages.length, chapter.pageCount);
+        for (let i: number = 0; i < fillCount; i += 1) {
+          const globalIdx: number = chapter.startPage - 1 + i;
+          if (globalIdx >= 0 && globalIdx < this.pages.length) {
+            this.pages[globalIdx] = new ReaderPage(result.pages[i].path, globalIdx + 1);
+          }
+        }
+        if (fillCount > 0) {
+          this.loadedTankChapterIds.add(chapter.archiveId);
+        }
+        return result.pages;
+      } finally {
+        this.tankChapterLoadingTasks.delete(chapter.archiveId);
+      }
+    })();
+    this.tankChapterLoadingTasks.set(chapter.archiveId, task);
+    return task;
+  }
+
+  private async resolveTankPagePath(pageNumber: number): Promise<string> {
+    const idx: number = pageNumber - 1;
+    if (idx >= 0 && idx < this.pages.length && this.pages[idx].path.length > 0) {
+      return this.pages[idx].path;
+    }
+    const chapter: TankChapter | undefined = this.chapterForPageNumber(pageNumber);
+    if (chapter === undefined) {
+      return '';
+    }
+    await this.ensureTankChapterLoaded(chapter);
+    if (idx >= 0 && idx < this.pages.length) {
+      return this.pages[idx].path;
+    }
+    return '';
+  }
+
+  private prefetchAdjacentTankChapters(pageIndex: number): void {
+    if (this.disposed || this.params.offline || this.tankChapters.length <= 1) {
+      return;
+    }
+    const oneBasedPage: number = pageIndex + 1;
+    let currentIdx: number = -1;
+    for (let i: number = 0; i < this.tankChapters.length; i += 1) {
+      if (oneBasedPage >= this.tankChapters[i].startPage &&
+        oneBasedPage <= this.tankChapters[i].endPage) {
+        currentIdx = i;
+        break;
+      }
+    }
+    if (currentIdx < 0) {
+      return;
+    }
+    const current: TankChapter = this.tankChapters[currentIdx];
+    if (!this.loadedTankChapterIds.has(current.archiveId)) {
+      this.ensureTankChapterLoaded(current).catch(() => {});
+    }
+    if (currentIdx + 1 < this.tankChapters.length &&
+      (current.endPage - oneBasedPage <= 8 || oneBasedPage === current.startPage)) {
+      const nextChapter: TankChapter = this.tankChapters[currentIdx + 1];
+      if (!this.loadedTankChapterIds.has(nextChapter.archiveId)) {
+        this.ensureTankChapterLoaded(nextChapter).catch(() => {});
+      }
+    }
+    if (currentIdx - 1 >= 0 && oneBasedPage - current.startPage <= 5) {
+      const prevChapter: TankChapter = this.tankChapters[currentIdx - 1];
+      if (!this.loadedTankChapterIds.has(prevChapter.archiveId)) {
+        this.ensureTankChapterLoaded(prevChapter).catch(() => {});
+      }
     }
   }
 
@@ -1926,6 +2126,8 @@ export struct ArchiveReaderPage {
     }
     this.isLoading = true;
     this.errorMessage = '';
+    this.tankChapterLoadingTasks.clear();
+    this.loadedTankChapterIds.clear();
     try {
       try {
         const settings: ReaderSettings =
@@ -1972,7 +2174,13 @@ export struct ArchiveReaderPage {
         }
         const client: LanraragiApiClient =
           new LanraragiApiClient(config.serverUrl, config.apiKey);
-        const pageResult: ArchivePagesResult = await this.loadPagesFromServer(client);
+        let pageResult: ArchivePagesResult | undefined = undefined;
+        if (isTankoubonId(this.params.archive.id)) {
+          pageResult = await this.loadTankoubonLazily(client);
+        }
+        if (pageResult === undefined) {
+          pageResult = await this.loadPagesFromServer(client);
+        }
         loadedPages = pageResult.pages;
         loadedChapters = pageResult.chapters;
       }
@@ -2000,6 +2208,7 @@ export struct ArchiveReaderPage {
         this.spreadEndIndexForPage(initialIndex) : initialIndex;
       this.pageLoadStates.clear();
       this.refreshPreloadedAheadCount();
+      this.prefetchAdjacentTankChapters(this.currentPageIndex);
       this.tocEntries = this.params.archive.toc.slice();
       this.loadReaderOnlineExtras();
       AppLog.info('reader',
@@ -2046,6 +2255,7 @@ export struct ArchiveReaderPage {
     }
     this.currentPageIndex = index;
     this.refreshPreloadedAheadCount();
+    this.prefetchAdjacentTankChapters(index);
     this.syncProgress(this.pages[index]);
   }
 
@@ -2059,6 +2269,7 @@ export struct ArchiveReaderPage {
     }
     this.currentPageIndex = spread.endIndex;
     this.refreshPreloadedAheadCount();
+    this.prefetchAdjacentTankChapters(spread.endIndex);
     this.syncProgress(this.pages[spread.endIndex]);
   }
 
@@ -2132,6 +2343,7 @@ export struct ArchiveReaderPage {
     }
     this.currentPageIndex = targetIndex;
     this.refreshPreloadedAheadCount();
+    this.prefetchAdjacentTankChapters(targetIndex);
     this.moveReaderToIndex(targetIndex, false);
     this.syncProgress(this.pages[targetIndex]);
   }

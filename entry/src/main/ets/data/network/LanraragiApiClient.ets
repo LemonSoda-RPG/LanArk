@@ -93,6 +93,10 @@ export class LanraragiApiClient {
     PageImageQueue.create((message: string): void => {
       AppLog.detail('queue', message);
     });
+  /** In-memory cache of resolved single-archive page lists for the current session. */
+  private static readonly archivePagesCache: Map<string, Array<ReaderPage>> =
+    new Map<string, Array<ReaderPage>>();
+  private static readonly ARCHIVE_PAGES_CACHE_LIMIT: number = 200;
 
   /**
    * Kills every page request a reader left behind, and drops the rest.
@@ -550,6 +554,12 @@ export class LanraragiApiClient {
     if (isTankoubonId(archiveId)) {
       return this.fetchTankoubonPagesResult(archiveId, depth);
     }
+    const cacheKey: string = `${this.baseUrl}|${archiveId}`;
+    const cached: Array<ReaderPage> | undefined =
+      LanraragiApiClient.archivePagesCache.get(cacheKey);
+    if (cached !== undefined && cached.length > 0) {
+      return new ArchivePagesResult(cached.slice(), 0);
+    }
     const encodedId: string = encodeURIComponent(archiveId);
     AppLog.detail('http', `GET /api/archives/${encodedId}/files`);
     const request: http.HttpRequest = http.createHttp();
@@ -577,6 +587,16 @@ export class LanraragiApiClient {
           return new ReaderPage(path, index + 1);
         });
       const jobId: number = typeof payload.job === 'number' ? payload.job : 0;
+      if (pages.length > 0 && jobId === 0) {
+        if (LanraragiApiClient.archivePagesCache.size >= LanraragiApiClient.ARCHIVE_PAGES_CACHE_LIMIT) {
+          const firstEntry: IteratorResult<string> =
+            LanraragiApiClient.archivePagesCache.keys().next();
+          if (!firstEntry.done) {
+            LanraragiApiClient.archivePagesCache.delete(firstEntry.value);
+          }
+        }
+        LanraragiApiClient.archivePagesCache.set(cacheKey, pages.slice());
+      }
       AppLog.detail('http', `pages ok: ${pages.length} pages, job=${jobId}`);
       return new ArchivePagesResult(pages, jobId);
     } catch (error) {

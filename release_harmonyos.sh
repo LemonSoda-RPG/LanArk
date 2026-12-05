@@ -70,17 +70,13 @@ ls -lh "$UNSIGNED_OUT"
 echo "==> 3/5 提交鸿蒙代码、版本号、说明文档与发布脚本并推送到 main（不提交 build-profile.json5、.sign/ 与 macos/）..."
 if [ -n "$(git status --porcelain .gitignore AppScope/app.json5 entry README.md README_EN.md release_harmonyos.sh)" ]; then
     git add .gitignore AppScope/app.json5 entry README.md README_EN.md release_harmonyos.sh
-    git commit -m "Support Tankoubon browsing, reading, management and release v${APP_VERSION}"
+    git commit -m "perf(harmonyos): lazy-load tankoubon chapters on demand (v${APP_VERSION})"
 fi
 git push origin main
 
-echo "==> 4/5 创建并推送标签 ${TAG}..."
-if git rev-parse "$TAG" >/dev/null 2>&1; then
-    echo "标签 ${TAG} 已存在，跳过创建。"
-else
-    git tag -a "$TAG" -m "LanArk for HarmonyOS ${TAG}"
-fi
-git push origin "$TAG"
+echo "==> 4/5 更新并推送标签 ${TAG}..."
+git tag -f -a "$TAG" -m "LanArk for HarmonyOS ${TAG}"
+git push origin "$TAG" --force
 
 echo "==> 5/5 通过 gh 发布 GitHub Release (${TAG}，仅上传未签名 HAP)..."
 NOTES_FILE="$RELEASE_TMP/notes.md"
@@ -89,6 +85,7 @@ cat > "$NOTES_FILE" << EOF
 
 ### 更新内容
 - **完整支持 Tankoubon（单行本）浏览与阅读**（合并社区 PR #2，感谢 @Quin3328）：支持打开单行本连续阅读、同步单行本进度、展示单行本封面，以及在阅读器和档案信息页中按包含的子档案快速跳转。
+- **优化多卷大单行本打开速度**：改为先拉取单行本分卷区间并仅加载当前阅读卷页面列表，首屏秒开；翻页、跳卷或拖动进度条时自动按需加载目标卷，并在后台静默预取相邻卷，同时为单档案页面列表增加会话级内存缓存。
 - **新增「单行本」独立视图**：书库左上角分类下拉菜单新增「单行本」入口，可集中查看服务器上的全部单行本。
 - **新增客户端单行本管理功能**：
   - 书库多选模式新增「加入单行本」按钮，支持将多个档案批量加入已有单行本或直接新建单行本并加入。
