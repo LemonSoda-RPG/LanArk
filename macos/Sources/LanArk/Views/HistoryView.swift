@@ -7,10 +7,6 @@ struct HistoryView: View {
     @State private var pendingDeleteArchive: ArchiveItem? = nil
     @State private var deleteErrorMessage: String? = nil
 
-    private var margin: CGFloat {
-        CGFloat(max(0, appState.librarySettings.horizontalMargin))
-    }
-
     private var gridColumns: [GridItem] {
         let fixed = appState.librarySettings.gridColumns
         if fixed >= 2 {
@@ -28,39 +24,43 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        Group {
-            if items.isEmpty {
-                ContentUnavailableView(
-                    onlyInProgress ? "暂无正在阅读的档案" : "暂无阅读历史",
-                    systemImage: "clock.arrow.circlepath"
-                )
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: gridColumns, spacing: 18) {
-                        ForEach(items) { archive in
-                            ArchiveGridCardView(
-                                archive: archive,
-                                serverUrl: appState.activeProfile?.serverUrl ?? "",
-                                apiKey: appState.activeProfile?.apiKey ?? "",
-                                cropCover: appState.librarySettings.coverCrop,
-                                isBookmarked: appState.isBookmarked(archive.id),
-                                onToggleBookmark: {
-                                    Task { try? await appState.toggleBookmark(archiveId: archive.id) }
+        GeometryReader { proxy in
+            let margin = appState.librarySettings.resolvedHorizontalMargin(for: proxy.size.width)
+            Group {
+                if items.isEmpty {
+                    ContentUnavailableView(
+                        onlyInProgress ? "暂无正在阅读的档案" : "暂无阅读历史",
+                        systemImage: "clock.arrow.circlepath"
+                    )
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: gridColumns, spacing: 18) {
+                            ForEach(items) { archive in
+                                ArchiveGridCardView(
+                                    archive: archive,
+                                    serverUrl: appState.activeProfile?.serverUrl ?? "",
+                                    apiKey: appState.activeProfile?.apiKey ?? "",
+                                    cropCover: appState.librarySettings.coverCrop,
+                                    isBookmarked: appState.isBookmarked(archive.id),
+                                    onToggleBookmark: {
+                                        Task { try? await appState.toggleBookmark(archiveId: archive.id) }
+                                    }
+                                )
+                                .onTapGesture {
+                                    appState.openReader(archive: archive)
                                 }
-                            )
-                            .onTapGesture {
-                                appState.openReader(archive: archive)
-                            }
-                            .contextMenu {
-                                historyContextMenu(archive)
+                                .contextMenu {
+                                    historyContextMenu(archive)
+                                }
                             }
                         }
+                        .padding(.horizontal, margin)
+                        .padding(.vertical, 20)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, margin)
-                    .padding(.vertical, 20)
-                    .frame(maxWidth: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background.ignoresSafeArea())

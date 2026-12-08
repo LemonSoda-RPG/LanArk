@@ -109,17 +109,21 @@ struct SettingsView: View {
                 HStack {
                     Text("主页左右留白")
                     Spacer()
-                    Text("\(Int(appState.librarySettings.horizontalMargin)) pt")
+                    Text("单侧 \(Int(appState.librarySettings.horizontalMarginPercent))%（内容 \(appState.librarySettings.contentWidthPercent)%）")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $appState.librarySettings.horizontalMargin, in: 0...600, step: 8)
+                Slider(
+                    value: $appState.librarySettings.horizontalMarginPercent,
+                    in: LibrarySettings.minHorizontalMarginPercent...LibrarySettings.maxHorizontalMarginPercent,
+                    step: 1
+                )
                 HStack(spacing: 8) {
-                    marginPreset("贴边 0", value: 0)
-                    marginPreset("适中 64", value: 64)
-                    marginPreset("宽裕 160", value: 160)
-                    marginPreset("大屏 300", value: 300)
-                    marginPreset("居中 480", value: 480)
+                    marginPreset("满宽 0%", value: 0)
+                    marginPreset("紧凑 5%", value: 5)
+                    marginPreset("适中 10%", value: 10)
+                    marginPreset("宽裕 20%", value: 20)
+                    marginPreset("居中 30%", value: 30)
                 }
             }
 
@@ -128,13 +132,13 @@ struct SettingsView: View {
         } header: {
             Text("主页排布与留白")
         } footer: {
-            Text("拖动滑块即可实时调整主页两侧的留白距离，所见即所得。")
+            Text("按窗口宽度的百分比实时调整主页两侧留白（单侧 0%～30%），小窗口下也会自动保留最小内容宽度。")
         }
     }
 
     private func marginPreset(_ title: String, value: Double) -> some View {
         Button(title) {
-            appState.librarySettings.horizontalMargin = value
+            appState.librarySettings.horizontalMarginPercent = value
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)

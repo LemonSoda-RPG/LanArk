@@ -571,6 +571,9 @@ enum ReadingDirection: Int, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 struct LibrarySettings: Codable, Equatable, Sendable {
+    static let minHorizontalMarginPercent: Double = 0
+    static let maxHorizontalMarginPercent: Double = 30
+
     var sortMode: LibrarySortMode = .dateAdded
     var sortAscending: Bool = false
     var hideCompleted: Bool = false
@@ -580,10 +583,44 @@ struct LibrarySettings: Codable, Equatable, Sendable {
     var coverCrop: Bool = true
     /// Eye-friendly theme selection
     var theme: AppTheme = .sepia
-    /// Horizontal margin (pts) on both sides of the main library content
-    var horizontalMargin: Double = 56
-    /// Maximum centered content width (pts); 0 means unlimited (only uses horizontalMargin)
+    /// Single-side horizontal margin as a percentage of container width (0...30)
+    var horizontalMarginPercent: Double = 5
+    /// Maximum centered content width (pts); 0 means unlimited
     var maxContentWidth: Double = 1280
+
+    /// Percentage of container width occupied by content (40...100)
+    var contentWidthPercent: Int {
+        let clamped = min(max(horizontalMarginPercent, Self.minHorizontalMarginPercent), Self.maxHorizontalMarginPercent)
+        return Int((100 - clamped * 2).rounded())
+    }
+
+    /// Computes a safe horizontal margin in points for a given container width,
+    /// guaranteeing the content area never shrinks below a readable minimum width.
+    func resolvedHorizontalMargin(
+        for containerWidth: CGFloat,
+        minimumContentWidth: CGFloat = 360,
+        baseInset: CGFloat = 16
+    ) -> CGFloat {
+        guard containerWidth > 0 else { return baseInset }
+        let clampedPercent = min(max(horizontalMarginPercent, Self.minHorizontalMarginPercent), Self.maxHorizontalMarginPercent)
+        let desired = containerWidth * CGFloat(clampedPercent / 100.0)
+        let maxSafeMargin = max(0, (containerWidth - minimumContentWidth) / 2.0)
+        let effective = min(desired, maxSafeMargin)
+        return max(min(baseInset, maxSafeMargin), effective)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sortMode
+        case sortAscending
+        case hideCompleted
+        case gridLayout
+        case gridColumns
+        case coverCrop
+        case theme
+        case horizontalMarginPercent
+        case horizontalMargin // legacy pt-based key for migration
+        case maxContentWidth
+    }
 
     init(
         sortMode: LibrarySortMode = .dateAdded,
@@ -593,7 +630,7 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         gridColumns: Int = 0,
         coverCrop: Bool = true,
         theme: AppTheme = .sepia,
-        horizontalMargin: Double = 56,
+        horizontalMarginPercent: Double = 5,
         maxContentWidth: Double = 1280
     ) {
         self.sortMode = sortMode
@@ -603,7 +640,7 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         self.gridColumns = gridColumns
         self.coverCrop = coverCrop
         self.theme = theme
-        self.horizontalMargin = horizontalMargin
+        self.horizontalMarginPercent = min(max(horizontalMarginPercent, Self.minHorizontalMarginPercent), Self.maxHorizontalMarginPercent)
         self.maxContentWidth = maxContentWidth
     }
 
@@ -616,8 +653,28 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         gridColumns = (try? c.decode(Int.self, forKey: .gridColumns)) ?? 0
         coverCrop = (try? c.decode(Bool.self, forKey: .coverCrop)) ?? true
         theme = (try? c.decode(AppTheme.self, forKey: .theme)) ?? .sepia
-        horizontalMargin = (try? c.decode(Double.self, forKey: .horizontalMargin)) ?? 56
+        if let pct = try? c.decode(Double.self, forKey: .horizontalMarginPercent) {
+            horizontalMarginPercent = min(max(pct, Self.minHorizontalMarginPercent), Self.maxHorizontalMarginPercent)
+        } else if let legacyPt = try? c.decode(Double.self, forKey: .horizontalMargin) {
+            let migrated = ((legacyPt / 1200.0) * 100.0).rounded()
+            horizontalMarginPercent = min(max(migrated, Self.minHorizontalMarginPercent), Self.maxHorizontalMarginPercent)
+        } else {
+            horizontalMarginPercent = 5
+        }
         maxContentWidth = (try? c.decode(Double.self, forKey: .maxContentWidth)) ?? 1280
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(sortMode, forKey: .sortMode)
+        try c.encode(sortAscending, forKey: .sortAscending)
+        try c.encode(hideCompleted, forKey: .hideCompleted)
+        try c.encode(gridLayout, forKey: .gridLayout)
+        try c.encode(gridColumns, forKey: .gridColumns)
+        try c.encode(coverCrop, forKey: .coverCrop)
+        try c.encode(theme, forKey: .theme)
+        try c.encode(horizontalMarginPercent, forKey: .horizontalMarginPercent)
+        try c.encode(maxContentWidth, forKey: .maxContentWidth)
     }
 }
 

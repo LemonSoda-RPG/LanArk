@@ -19,10 +19,6 @@ struct LibraryView: View {
     @State private var showNewTankSheet = false
     @State private var newTankName = ""
 
-    private var margin: CGFloat {
-        CGFloat(max(0, appState.librarySettings.horizontalMargin))
-    }
-
     private var selectedOrderedIds: [String] {
         let ordered = appState.visibleArchives.map(\.id).filter { selectedArchiveIds.contains($0) }
         let orderedSet = Set(ordered)
@@ -40,49 +36,53 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let notice = appState.libraryNotice {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                    Text(notice)
-                        .font(.caption)
-                    Spacer()
-                }
-                .foregroundStyle(palette.secondaryText)
-                .padding(.horizontal, margin)
-                .padding(.vertical, 6)
-                .background(palette.surfaceElevated)
-            }
-
-            if isSelectionMode {
-                batchActionBar
-                Divider()
-            }
-
-            if let banner = batchStatusBanner {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(palette.accent)
-                    Text(banner)
-                        .font(.caption)
-                        .foregroundStyle(palette.primaryText)
-                    Spacer()
-                    Button {
-                        batchStatusBanner = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(palette.secondaryText)
+        GeometryReader { proxy in
+            let margin = appState.librarySettings.resolvedHorizontalMargin(for: proxy.size.width)
+            VStack(spacing: 0) {
+                if let notice = appState.libraryNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                        Text(notice)
+                            .font(.caption)
+                        Spacer()
                     }
-                    .buttonStyle(.borderless)
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, margin)
+                    .padding(.vertical, 6)
+                    .background(palette.surfaceElevated)
                 }
-                .padding(.horizontal, max(margin, 16))
-                .padding(.vertical, 7)
-                .background(palette.surfaceElevated)
-                Divider()
-            }
 
-            contentBody
+                if isSelectionMode {
+                    batchActionBar(margin: margin)
+                    Divider()
+                }
+
+                if let banner = batchStatusBanner {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(palette.accent)
+                        Text(banner)
+                            .font(.caption)
+                            .foregroundStyle(palette.primaryText)
+                        Spacer()
+                        Button {
+                            batchStatusBanner = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, max(margin, 16))
+                    .padding(.vertical, 7)
+                    .background(palette.surfaceElevated)
+                    Divider()
+                }
+
+                contentBody(margin: margin)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background.ignoresSafeArea())
@@ -240,7 +240,7 @@ struct LibraryView: View {
 
     // MARK: - Batch Action Bar
 
-    private var batchActionBar: some View {
+    private func batchActionBar(margin: CGFloat) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Text("已选 \(selectedArchiveIds.count) 项")
@@ -623,18 +623,22 @@ struct LibraryView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
-                    Text("\(Int(appState.librarySettings.horizontalMargin)) pt")
+                    Text("\(Int(appState.librarySettings.horizontalMarginPercent))%（内容 \(appState.librarySettings.contentWidthPercent)%）")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(palette.primaryText)
                 }
 
-                Slider(value: $appState.librarySettings.horizontalMargin, in: 0...600, step: 4)
-                    .tint(palette.accent)
+                Slider(
+                    value: $appState.librarySettings.horizontalMarginPercent,
+                    in: LibrarySettings.minHorizontalMarginPercent...LibrarySettings.maxHorizontalMarginPercent,
+                    step: 1
+                )
+                .tint(palette.accent)
 
                 HStack {
-                    Text("0 pt")
+                    Text("0%（满宽）")
                     Spacer()
-                    Text("600 pt")
+                    Text("30%（居中）")
                 }
                 .font(.caption2)
                 .foregroundStyle(palette.secondaryText)
@@ -664,7 +668,7 @@ struct LibraryView: View {
 
 
     @ViewBuilder
-    private var contentBody: some View {
+    private func contentBody(margin: CGFloat) -> some View {
         if appState.activeProfile == nil {
             ContentUnavailableView {
                 Label("尚未配置服务器", systemImage: "server.rack")
@@ -697,9 +701,9 @@ struct LibraryView: View {
         } else if appState.visibleArchives.isEmpty {
             ContentUnavailableView("暂无匹配的档案", systemImage: "books.vertical")
         } else if appState.librarySettings.gridLayout {
-            gridContent
+            gridContent(margin: margin)
         } else {
-            listContent
+            listContent(margin: margin)
         }
     }
 
@@ -711,7 +715,7 @@ struct LibraryView: View {
         return [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: 16)]
     }
 
-    private var gridContent: some View {
+    private func gridContent(margin: CGFloat) -> some View {
         ScrollView {
             VStack(spacing: 16) {
                 LazyVGrid(columns: gridColumns, spacing: 18) {
@@ -757,7 +761,7 @@ struct LibraryView: View {
         }
     }
 
-    private var listContent: some View {
+    private func listContent(margin: CGFloat) -> some View {
         ScrollView {
             LazyVStack(spacing: 10) {
                 ForEach(appState.visibleArchives) { archive in
