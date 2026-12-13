@@ -228,6 +228,7 @@ final class AppUpdater: ObservableObject {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/atom+xml", forHTTPHeaderField: "Accept")
         request.setValue("LanArk-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 

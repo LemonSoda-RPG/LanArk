@@ -99,6 +99,8 @@ jobs:
             echo "Release ${TAG} already exists; updating asset and notes..."
             gh release upload "$TAG" "$DMG_FILE" --clobber
             gh release edit "$TAG" \
+              --draft=false \
+              --latest=false \
               --title "LanArk for macOS v${APP_VERSION}" \
               --notes-file /tmp/release_notes.md
           elif [ "${{ github.event_name }}" = "push" ]; then
