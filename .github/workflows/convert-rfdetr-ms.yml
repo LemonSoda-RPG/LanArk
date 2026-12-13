@@ -1,4 +1,4 @@
-name: Convert RF-DETR to MindSpore Lite (.ms)
+name: Convert Manga Panel Detector to MindSpore Lite (.ms)
 
 on:
   workflow_dispatch:
@@ -7,23 +7,30 @@ on:
         description: "MindSpore Lite version (device-side)"
         required: false
         default: "2.11.0"
+      source_variant:
+        description: "Model source: tflite640 (2.7MB, fastest) or onnx1024 (5MB FP16)"
+        required: false
+        default: "tflite640"
 
 jobs:
   convert:
     runs-on: ubuntu-latest
     steps:
-      - name: Download RF-DETR ONNX and MindSpore Lite converter
+      - name: Download YOLO26-nano manga panel model and MindSpore Lite converter
         env:
           MSL_VER: ${{ inputs.msl_version || '2.11.0' }}
         run: |
           set -euo pipefail
           mkdir -p work out
 
-          echo "=== Downloading RF-DETR ONNX ==="
+          echo "=== Downloading YOLO26-nano Manga Panel Detector (Manga109-s, Panel mAP50=0.985) ==="
           curl -fL --retry 3 \
-            "https://huggingface.co/forkger/manga-panel-rfdetr/resolve/main/manga-panel-rfdetr-med-576.onnx" \
-            -o work/manga-panel-rfdetr-med-576.onnx
-          ls -lh work/manga-panel-rfdetr-med-576.onnx
+            "https://huggingface.co/leoxs22/manga-panel-detector-yolo26n/resolve/main/manga_panel_detector_int8.tflite" \
+            -o work/manga_panel_detector_int8.tflite
+          curl -fL --retry 3 \
+            "https://huggingface.co/mednasserallah/manga-panel-detector-yolo26n-onnx/resolve/main/manga_panel_detector_fp32_1024.onnx" \
+            -o work/manga_panel_detector_fp32_1024.onnx
+          ls -lh work/manga_panel_detector_*
 
           echo "=== Resolving MindSpore Lite ${MSL_VER} device-side URL ==="
           MSL_URL=$(python3 - <<'PY'
@@ -53,134 +60,79 @@ jobs:
           ls -lh "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz"
           tar -xzf "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz" -C work
 
-      - name: Simplify and patch ONNX for MindSpore Lite
-        run: |
-          set -euo pipefail
-          python3 -m pip install --quiet onnx onnxsim numpy
-          python3 - <<'PY'
-          import numpy as np
-          import onnx
-          from onnx import helper, numpy_helper, shape_inference
-          import onnxsim
-
-          src = "work/manga-panel-rfdetr-med-576.onnx"
-          model = onnx.load(src)
-
-          print("=== Original Inputs ===")
-          for inp in model.graph.input:
-              dims = [d.dim_value or d.dim_param for d in inp.type.tensor_type.shape.dim]
-              print(" ", inp.name, dims)
-
-          out_to_node = {o: n for n in model.graph.node for o in n.output}
-          target = [n for n in model.graph.node if "projector/stages.0/stages.0.0/cv1/conv/Conv" in n.name]
-          if target:
-              print("=== Producer chain for projector Conv ===")
-              cur = target[0]
-              for depth in range(8):
-                  print(f"  [{depth}] {cur.op_type}: {cur.name} inputs={list(cur.input)}")
-                  if not cur.input or cur.input[0] not in out_to_node:
-                      break
-                  cur = out_to_node[cur.input[0]]
-
-          print("=== Running onnxsim with static shape [1, 3, 576, 576] ===")
-          in_name = model.graph.input[0].name
-          sim_model, check = onnxsim.simplify(
-              model,
-              overwrite_input_shapes={in_name: [1, 3, 576, 576]},
-          )
-          print("onnxsim check:", check)
-          sim_model = shape_inference.infer_shapes(sim_model)
-          onnx.save(sim_model, "work/rfdetr-sim.onnx")
-
-          # Also build a patched variant that inserts a Clip(-1e20, 1e20) barrier
-          # between Reshape/Transpose/Concat/Split/Resize and Conv to bypass
-          # MindSpore Lite's Reshape+Conv format-fusion pass bug (Unexpected input format 0).
-          patched = onnx.load("work/rfdetr-sim.onnx")
-          g = patched.graph
-          out_map = {o: n for n in g.node for o in n.output}
-          min_init = numpy_helper.from_array(np.array(-1e20, dtype=np.float32), name="msl_clip_min")
-          max_init = numpy_helper.from_array(np.array(1e20, dtype=np.float32), name="msl_clip_max")
-          g.initializer.extend([min_init, max_init])
-
-          new_nodes = []
-          inserted = 0
-          for idx, n in enumerate(g.node):
-              if n.op_type == "Conv" and n.input:
-                  prod = out_map.get(n.input[0])
-                  if prod is not None and prod.op_type in ("Reshape", "Transpose", "Concat", "Split", "Resize"):
-                      barrier_out = f"msl_barrier_{idx}"
-                      clip_node = helper.make_node(
-                          "Clip",
-                          inputs=[n.input[0], "msl_clip_min", "msl_clip_max"],
-                          outputs=[barrier_out],
-                          name=f"msl_format_barrier_{idx}",
-                      )
-                      new_nodes.append(clip_node)
-                      n.input[0] = barrier_out
-                      inserted += 1
-              new_nodes.append(n)
-          del g.node[:]
-          g.node.extend(new_nodes)
-          patched = shape_inference.infer_shapes(patched)
-          onnx.save(patched, "work/rfdetr-patched.onnx")
-          print(f"Inserted {inserted} Clip format barriers -> work/rfdetr-patched.onnx")
-          PY
-          ls -lh work/rfdetr-sim.onnx work/rfdetr-patched.onnx
-
-      - name: Convert ONNX to FP16 .ms and verify with benchmark
+      - name: Convert to MindSpore Lite (.ms) and smoke-test with benchmark
+        env:
+          VARIANT: ${{ inputs.source_variant || 'tflite640' }}
         run: |
           set -euo pipefail
           CONVERTER="$(find "$(pwd)/work" -type f -name converter_lite | head -n 1)"
           if [ -z "$CONVERTER" ]; then
             echo "converter_lite not found under work/"
-            find work -maxdepth 4
             exit 1
           fi
           CONVERTER_ROOT="$(dirname "$(dirname "$CONVERTER")")"
-          export LD_LIBRARY_PATH="${CONVERTER_ROOT}/lib:${LD_LIBRARY_PATH:-}"
-          echo "Using converter: ${CONVERTER}"
+          BENCHMARK="$(find "$(pwd)/work" -type f -name benchmark | head -n 1 || true)"
+          RUNTIME_LIB="$(find "$(pwd)/work" -type d -path "*/runtime/lib" | head -n 1 || true)"
+          export LD_LIBRARY_PATH="${CONVERTER_ROOT}/lib:${RUNTIME_LIB}:${LD_LIBRARY_PATH:-}"
 
-          MODEL_OUT="$(pwd)/out/MangaPanelRFDETR"
+          MODEL_OUT="$(pwd)/out/MangaPanelDetector"
           CONVERTED=0
 
-          for CANDIDATE in "$(pwd)/work/rfdetr-sim.onnx" "$(pwd)/work/rfdetr-patched.onnx"; do
-            echo "=== Attempting conversion on ${CANDIDATE} ==="
+          try_tflite() {
+            echo "=== Converting TFLite INT8 (640x640, native NHWC) ==="
+            if "$CONVERTER" \
+              --fmk=TFLITE \
+              --modelFile="$(pwd)/work/manga_panel_detector_int8.tflite" \
+              --outputFile="$MODEL_OUT" \
+              --optimize=general; then
+              if [ -n "$BENCHMARK" ]; then
+                echo "=== Verifying TFLite->.ms with benchmark ==="
+                if "$BENCHMARK" --modelFile="$MODEL_OUT.ms" --warmUpLoopCount=1 --loopCount=2 --numThreads=4; then
+                  return 0
+                fi
+                echo "TFLite->.ms benchmark failed, will try ONNX FP16..."
+                return 1
+              fi
+              return 0
+            fi
+            return 1
+          }
+
+          try_onnx() {
+            echo "=== Converting ONNX FP32->FP16 (1024x1024) ==="
             if "$CONVERTER" \
               --fmk=ONNX \
-              --modelFile="$CANDIDATE" \
+              --modelFile="$(pwd)/work/manga_panel_detector_fp32_1024.onnx" \
               --outputFile="$MODEL_OUT" \
-              --inputShape="input:1,3,576,576" \
+              --inputShape="images:1,3,1024,1024" \
               --fp16=on \
               --optimize=general; then
-              CONVERTED=1
-              echo "SUCCESS with ${CANDIDATE}"
-              break
+              if [ -n "$BENCHMARK" ]; then
+                echo "=== Verifying ONNX->.ms with benchmark ==="
+                "$BENCHMARK" --modelFile="$MODEL_OUT.ms" --warmUpLoopCount=1 --loopCount=2 --numThreads=4
+              fi
+              return 0
             fi
-          done
+            return 1
+          }
+
+          if [ "$VARIANT" = "onnx1024" ]; then
+            if try_onnx || try_tflite; then CONVERTED=1; fi
+          else
+            if try_tflite || try_onnx; then CONVERTED=1; fi
+          fi
 
           if [ "$CONVERTED" -ne 1 ]; then
-            echo "All conversion attempts failed."
+            echo "Both TFLite and ONNX conversions failed."
             exit 1
           fi
 
-          ls -lh out/MangaPanelRFDETR.ms
-          sha256sum out/MangaPanelRFDETR.ms
+          ls -lh out/MangaPanelDetector.ms
+          sha256sum out/MangaPanelDetector.ms
 
-          BENCHMARK="$(find "$(pwd)/work" -type f -name benchmark | head -n 1 || true)"
-          if [ -n "$BENCHMARK" ]; then
-            RUNTIME_LIB="$(find "$(pwd)/work" -type d -path "*/runtime/lib" | head -n 1 || true)"
-            export LD_LIBRARY_PATH="${RUNTIME_LIB}:${LD_LIBRARY_PATH}"
-            echo "=== Smoke-testing .ms model with MindSpore Lite benchmark ==="
-            "$BENCHMARK" \
-              --modelFile="$MODEL_OUT.ms" \
-              --warmUpLoopCount=1 \
-              --loopCount=1 \
-              --numThreads=4 || true
-          fi
-
-      - name: Upload MangaPanelRFDETR.ms artifact
+      - name: Upload MangaPanelDetector.ms artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MangaPanelRFDETR-ms
-          path: out/MangaPanelRFDETR.ms
+          name: MangaPanelDetector-ms
+          path: out/MangaPanelDetector.ms
           retention-days: 14
