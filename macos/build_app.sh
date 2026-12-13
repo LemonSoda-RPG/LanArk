@@ -90,12 +90,21 @@ if [ "$MODE" != "--no-dmg" ]; then
     cp -R "$APP_DIR" "$DMG_STAGING/LanArk.app"
     ln -s /Applications "$DMG_STAGING/Applications"
     rm -f "$DMG_PATH"
-    hdiutil create \
-        -volname "LanArk" \
-        -srcfolder "$DMG_STAGING" \
-        -ov \
-        -format UDZO \
-        "$DMG_PATH"
+    MACOS_MAJOR="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)"
+    if [ "${MACOS_MAJOR:-0}" -ge 26 ]; then
+        diskutil image create from \
+            --volumeName "LanArk" \
+            --format UDZO \
+            "$DMG_STAGING" \
+            "$DMG_PATH"
+    else
+        hdiutil create \
+            -volname "LanArk" \
+            -srcfolder "$DMG_STAGING" \
+            -ov \
+            -format UDZO \
+            "$DMG_PATH"
+    fi
     echo "Done! App bundle: $APP_DIR"
     echo "Done! DMG installer: $DMG_PATH"
     echo "GitHub Release tag suggestion: macos-v${APP_VERSION}"
