@@ -57,8 +57,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install -q huggingface_hub
-          python3 - <<'PY'
+          python3 -m venv /tmp/hf_venv
+          /tmp/hf_venv/bin/pip install --quiet --upgrade pip huggingface_hub
+          /tmp/hf_venv/bin/python - <<'PY'
           from huggingface_hub import snapshot_download
           snapshot_download(
               repo_id="forkger/manga-panel-rfdetr",
