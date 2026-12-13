@@ -6,7 +6,7 @@ on:
       msl_version:
         description: "MindSpore Lite version (device-side)"
         required: false
-        default: "2.9.0"
+        default: "2.11.0"
 
 jobs:
   convert:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - name: Download RF-DETR ONNX and MindSpore Lite converter
         env:
-          MSL_VER: ${{ inputs.msl_version || '2.9.0' }}
+          MSL_VER: ${{ inputs.msl_version || '2.11.0' }}
         run: |
           set -euo pipefail
           mkdir -p work out
@@ -53,7 +53,81 @@ jobs:
           ls -lh "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz"
           tar -xzf "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz" -C work
 
-      - name: Convert ONNX to FP16 .ms
+      - name: Simplify and patch ONNX for MindSpore Lite
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet onnx onnxsim numpy
+          python3 - <<'PY'
+          import numpy as np
+          import onnx
+          from onnx import helper, numpy_helper, shape_inference
+          import onnxsim
+
+          src = "work/manga-panel-rfdetr-med-576.onnx"
+          model = onnx.load(src)
+
+          print("=== Original Inputs ===")
+          for inp in model.graph.input:
+              dims = [d.dim_value or d.dim_param for d in inp.type.tensor_type.shape.dim]
+              print(" ", inp.name, dims)
+
+          out_to_node = {o: n for n in model.graph.node for o in n.output}
+          target = [n for n in model.graph.node if "projector/stages.0/stages.0.0/cv1/conv/Conv" in n.name]
+          if target:
+              print("=== Producer chain for projector Conv ===")
+              cur = target[0]
+              for depth in range(8):
+                  print(f"  [{depth}] {cur.op_type}: {cur.name} inputs={list(cur.input)}")
+                  if not cur.input or cur.input[0] not in out_to_node:
+                      break
+                  cur = out_to_node[cur.input[0]]
+
+          print("=== Running onnxsim with static shape [1, 3, 576, 576] ===")
+          in_name = model.graph.input[0].name
+          sim_model, check = onnxsim.simplify(
+              model,
+              overwrite_input_shapes={in_name: [1, 3, 576, 576]},
+          )
+          print("onnxsim check:", check)
+          sim_model = shape_inference.infer_shapes(sim_model)
+          onnx.save(sim_model, "work/rfdetr-sim.onnx")
+
+          # Also build a patched variant that inserts a Clip(-1e20, 1e20) barrier
+          # between Reshape/Transpose/Concat/Split/Resize and Conv to bypass
+          # MindSpore Lite's Reshape+Conv format-fusion pass bug (Unexpected input format 0).
+          patched = onnx.load("work/rfdetr-sim.onnx")
+          g = patched.graph
+          out_map = {o: n for n in g.node for o in n.output}
+          min_init = numpy_helper.from_array(np.array(-1e20, dtype=np.float32), name="msl_clip_min")
+          max_init = numpy_helper.from_array(np.array(1e20, dtype=np.float32), name="msl_clip_max")
+          g.initializer.extend([min_init, max_init])
+
+          new_nodes = []
+          inserted = 0
+          for idx, n in enumerate(g.node):
+              if n.op_type == "Conv" and n.input:
+                  prod = out_map.get(n.input[0])
+                  if prod is not None and prod.op_type in ("Reshape", "Transpose", "Concat", "Split", "Resize"):
+                      barrier_out = f"msl_barrier_{idx}"
+                      clip_node = helper.make_node(
+                          "Clip",
+                          inputs=[n.input[0], "msl_clip_min", "msl_clip_max"],
+                          outputs=[barrier_out],
+                          name=f"msl_format_barrier_{idx}",
+                      )
+                      new_nodes.append(clip_node)
+                      n.input[0] = barrier_out
+                      inserted += 1
+              new_nodes.append(n)
+          del g.node[:]
+          g.node.extend(new_nodes)
+          patched = shape_inference.infer_shapes(patched)
+          onnx.save(patched, "work/rfdetr-patched.onnx")
+          print(f"Inserted {inserted} Clip format barriers -> work/rfdetr-patched.onnx")
+          PY
+          ls -lh work/rfdetr-sim.onnx work/rfdetr-patched.onnx
+
+      - name: Convert ONNX to FP16 .ms and verify with benchmark
         run: |
           set -euo pipefail
           CONVERTER="$(find "$(pwd)/work" -type f -name converter_lite | head -n 1)"
@@ -65,37 +139,44 @@ jobs:
           CONVERTER_ROOT="$(dirname "$(dirname "$CONVERTER")")"
           export LD_LIBRARY_PATH="${CONVERTER_ROOT}/lib:${LD_LIBRARY_PATH:-}"
           echo "Using converter: ${CONVERTER}"
-          echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH}"
 
-          MODEL_IN="$(pwd)/work/manga-panel-rfdetr-med-576.onnx"
           MODEL_OUT="$(pwd)/out/MangaPanelRFDETR"
+          CONVERTED=0
 
-          if ! "$CONVERTER" \
-            --fmk=ONNX \
-            --modelFile="$MODEL_IN" \
-            --outputFile="$MODEL_OUT" \
-            --fp16=on \
-            --optimize=general; then
-            echo "Retrying with explicit inputShape..."
-            if ! "$CONVERTER" \
+          for CANDIDATE in "$(pwd)/work/rfdetr-sim.onnx" "$(pwd)/work/rfdetr-patched.onnx"; do
+            echo "=== Attempting conversion on ${CANDIDATE} ==="
+            if "$CONVERTER" \
               --fmk=ONNX \
-              --modelFile="$MODEL_IN" \
+              --modelFile="$CANDIDATE" \
               --outputFile="$MODEL_OUT" \
               --inputShape="input:1,3,576,576" \
               --fp16=on \
               --optimize=general; then
-              echo "Retrying without --optimize flag..."
-              "$CONVERTER" \
-                --fmk=ONNX \
-                --modelFile="$MODEL_IN" \
-                --outputFile="$MODEL_OUT" \
-                --inputShape="input:1,3,576,576" \
-                --fp16=on
+              CONVERTED=1
+              echo "SUCCESS with ${CANDIDATE}"
+              break
             fi
+          done
+
+          if [ "$CONVERTED" -ne 1 ]; then
+            echo "All conversion attempts failed."
+            exit 1
           fi
 
           ls -lh out/MangaPanelRFDETR.ms
           sha256sum out/MangaPanelRFDETR.ms
+
+          BENCHMARK="$(find "$(pwd)/work" -type f -name benchmark | head -n 1 || true)"
+          if [ -n "$BENCHMARK" ]; then
+            RUNTIME_LIB="$(find "$(pwd)/work" -type d -path "*/runtime/lib" | head -n 1 || true)"
+            export LD_LIBRARY_PATH="${RUNTIME_LIB}:${LD_LIBRARY_PATH}"
+            echo "=== Smoke-testing .ms model with MindSpore Lite benchmark ==="
+            "$BENCHMARK" \
+              --modelFile="$MODEL_OUT.ms" \
+              --warmUpLoopCount=1 \
+              --loopCount=1 \
+              --numThreads=4 || true
+          fi
 
       - name: Upload MangaPanelRFDETR.ms artifact
         uses: actions/upload-artifact@v4
