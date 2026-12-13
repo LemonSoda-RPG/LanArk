@@ -12,6 +12,15 @@ APP_DIR="$SCRIPT_DIR/dist/LanArk.app"
 DMG_PATH="$SCRIPT_DIR/dist/LanArk-macOS-${APP_VERSION}.dmg"
 
 if [ "$MODE" != "--dmg-only" ]; then
+    # 如果本机未手动指定 SDKROOT 且使用的是 CommandLineTools，优先选用 MacOSX26 SDK（避免高版本 beta SDK 缺少 SwiftUIMacros 插件）
+    if [ -z "${SDKROOT:-}" ] && [ "$(xcode-select -p 2>/dev/null || true)" = "/Library/Developer/CommandLineTools" ]; then
+        MACOS26_SDK="$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk 2>/dev/null | sort -V | tail -n 1 || true)"
+        if [ -n "$MACOS26_SDK" ]; then
+            export SDKROOT="$MACOS26_SDK"
+            echo "Using SDKROOT: $SDKROOT"
+        fi
+    fi
+
     echo "Building LanArk for macOS v${APP_VERSION} (release)..."
     swift build -c release
 
