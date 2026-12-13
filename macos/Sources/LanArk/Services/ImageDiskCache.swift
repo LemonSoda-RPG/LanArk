@@ -13,7 +13,7 @@ struct CachedLibraryIndex: Codable, Sendable {
 actor RequestConcurrencyLimiter {
     static let covers = RequestConcurrencyLimiter(maxConcurrent: 6)
     static let readerThumbs = RequestConcurrencyLimiter(maxConcurrent: 6)
-    static let pagePreload = RequestConcurrencyLimiter(maxConcurrent: 3)
+    static let pagePreload = RequestConcurrencyLimiter(maxConcurrent: 4)
 
     private let maxConcurrent: Int
     private var running: Int = 0
@@ -252,9 +252,11 @@ final class ImageDiskCache: @unchecked Sendable {
             guard let image = Self.decodeImage(from: data, maxPixelSize: 3200) else {
                 return nil
             }
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? data.write(to: file, options: .atomic)
             self?.memoryPages.setObject(image, forKey: key, cost: Self.estimatedCost(of: image))
+            Task.detached(priority: .utility) {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? data.write(to: file, options: .atomic)
+            }
             return image
         }.value
     }
@@ -369,5 +371,189 @@ final class ImageDiskCache: @unchecked Sendable {
             }
         }
         return total
+    }
+}
+
+/// Coordinates reader page downloads with in-flight deduplication, live progress sharing,
+/// foreground priority, and true parallel preloading.
+actor ReaderPageLoader {
+    static let shared = ReaderPageLoader()
+
+    private final class InFlightJob {
+        let archiveId: String
+        let pageNumber: Int
+        var isForeground: Bool
+        var latestProgress: Double?
+        var listeners: [UUID: @Sendable (Double?) -> Void] = [:]
+        var task: Task<NSImage?, Error>?
+
+        init(archiveId: String, pageNumber: Int, isForeground: Bool) {
+            self.archiveId = archiveId
+            self.pageNumber = pageNumber
+            self.isForeground = isForeground
+        }
+    }
+
+    private var inFlight: [String: InFlightJob] = [:]
+
+    private func pageKey(archiveId: String, pageNumber: Int) -> String {
+        "\(archiveId)#\(pageNumber)"
+    }
+
+    /// Loads a page, reusing any in-flight download (including preloads) and forwarding live progress.
+    func loadPage(
+        page: ReaderPage,
+        archiveId: String,
+        serverUrl: String,
+        apiKey: String,
+        isForeground: Bool,
+        onProgress: (@Sendable (Double?) -> Void)? = nil
+    ) async throws -> NSImage? {
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: archiveId, pageNumber: page.pageNumber) {
+            return mem
+        }
+
+        let key = pageKey(archiveId: archiveId, pageNumber: page.pageNumber)
+        let listenerId = UUID()
+        let job: InFlightJob
+
+        if let existing = inFlight[key], existing.task != nil {
+            job = existing
+            if isForeground {
+                job.isForeground = true
+            }
+            if let onProgress {
+                job.listeners[listenerId] = onProgress
+                if let latest = job.latestProgress {
+                    onProgress(latest)
+                }
+            }
+        } else {
+            let created = InFlightJob(archiveId: archiveId, pageNumber: page.pageNumber, isForeground: isForeground)
+            if let onProgress {
+                created.listeners[listenerId] = onProgress
+            }
+            inFlight[key] = created
+            job = created
+
+            let priority: TaskPriority = isForeground ? .userInitiated : .utility
+            created.task = Task.detached(priority: priority) { [weak self] in
+                defer {
+                    Task { await self?.finishJob(key: key, job: created) }
+                }
+
+                if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: archiveId, pageNumber: page.pageNumber) {
+                    return mem
+                }
+                if let disk = await ImageDiskCache.shared.loadReaderPageAsync(archiveId: archiveId, pageNumber: page.pageNumber) {
+                    return disk
+                }
+
+                let fetchBlock: @Sendable () async throws -> NSImage? = {
+                    try Task.checkCancellation()
+                    let client = try LanraragiApiClient(serverUrl: serverUrl, apiKey: apiKey)
+                    guard let data = try await client.fetchArchivePage(page: page, archiveId: archiveId, onProgress: { fraction in
+                        Task { await self?.broadcastProgress(key: key, job: created, fraction: fraction) }
+                    }) else {
+                        return nil
+                    }
+                    try Task.checkCancellation()
+                    await self?.broadcastProgress(key: key, job: created, fraction: 1.0)
+                    return await ImageDiskCache.shared.saveReaderPageAsync(data, archiveId: archiveId, pageNumber: page.pageNumber)
+                }
+
+                if isForeground {
+                    return try await fetchBlock()
+                } else {
+                    return try await RequestConcurrencyLimiter.pagePreload.withPermit {
+                        try await fetchBlock()
+                    }
+                }
+            }
+        }
+
+        guard let task = job.task else { return nil }
+        defer {
+            if onProgress != nil {
+                removeListener(key: key, job: job, listenerId: listenerId)
+            }
+        }
+        return try await task.value
+    }
+
+    /// Preloads upcoming pages in parallel while preserving any still-relevant in-flight jobs.
+    func preloadPages(
+        _ pages: [ReaderPage],
+        archiveId: String,
+        serverUrl: String,
+        apiKey: String,
+        keepPageNumbers: Set<Int>
+    ) async {
+        pruneBackgroundJobs(archiveId: archiveId, keepPageNumbers: keepPageNumbers)
+        guard !pages.isEmpty else { return }
+
+        await withTaskGroup(of: Void.self) { group in
+            for page in pages {
+                if ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: archiveId, pageNumber: page.pageNumber) != nil {
+                    continue
+                }
+                group.addTask {
+                    _ = try? await self.loadPage(
+                        page: page,
+                        archiveId: archiveId,
+                        serverUrl: serverUrl,
+                        apiKey: apiKey,
+                        isForeground: false,
+                        onProgress: nil
+                    )
+                }
+            }
+        }
+    }
+
+    func cancelAll(for archiveId: String) {
+        let keysToCancel = inFlight.compactMap { (key, job) in
+            job.archiveId == archiveId ? key : nil
+        }
+        for key in keysToCancel {
+            if let job = inFlight.removeValue(forKey: key) {
+                job.listeners.removeAll()
+                job.task?.cancel()
+            }
+        }
+    }
+
+    private func pruneBackgroundJobs(archiveId: String, keepPageNumbers: Set<Int>) {
+        let keysToCancel = inFlight.compactMap { (key, job) -> String? in
+            guard job.archiveId == archiveId, !job.isForeground else { return nil }
+            return keepPageNumbers.contains(job.pageNumber) ? nil : key
+        }
+        for key in keysToCancel {
+            if let job = inFlight.removeValue(forKey: key) {
+                job.listeners.removeAll()
+                job.task?.cancel()
+            }
+        }
+    }
+
+    private func broadcastProgress(key: String, job: InFlightJob, fraction: Double?) {
+        guard inFlight[key] === job else { return }
+        if let fraction {
+            job.latestProgress = fraction
+        }
+        for listener in job.listeners.values {
+            listener(fraction)
+        }
+    }
+
+    private func removeListener(key: String, job: InFlightJob, listenerId: UUID) {
+        guard inFlight[key] === job else { return }
+        job.listeners.removeValue(forKey: listenerId)
+    }
+
+    private func finishJob(key: String, job: InFlightJob) {
+        if inFlight[key] === job {
+            inFlight.removeValue(forKey: key)
+        }
     }
 }

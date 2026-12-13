@@ -441,6 +441,10 @@ struct ReaderView: View {
             } label: {
                 Image(systemName: "slider.horizontal.3")
             }
+            .menuStyle(.borderedButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("阅读设置与缩放")
         }
         .padding(.leading, (isFullScreen || showThumbnailStrip) ? 14 : 78)
         .padding(.trailing, 14)
@@ -1132,10 +1136,9 @@ struct ReaderView: View {
         }
     }
 
-    /// Preloads and pre-decodes upcoming pages completely off the Main Thread into `ImageDiskCache`
-    /// without mutating any SwiftUI `@State`.
+    /// Preloads and pre-decodes upcoming pages in parallel off the Main Thread into `ImageDiskCache`
+    /// while preserving any in-flight downloads that are still within the active reading window.
     private func preloadAround(index: Int) {
-        preloadTask?.cancel()
         let baseCount = appState.readerSettings.preloadPageCount
         let count = (mode == .waterfall) ? max(baseCount, 5) : baseCount
         guard count > 0, !pages.isEmpty else { return }
@@ -1149,29 +1152,33 @@ struct ReaderView: View {
         let serverUrl = session.serverUrl
         let apiKey = session.apiKey
 
-        preloadTask = Task.detached(priority: .utility) {
-            for page in upcomingPages {
-                guard !Task.isCancelled else { return }
-                if ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: archiveId, pageNumber: page.pageNumber) != nil {
-                    continue
-                }
-                if isOffline {
-                    if let img = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: archiveId, pageNumber: page.pageNumber) {
-                        _ = img
+        if isOffline {
+            preloadTask?.cancel()
+            preloadTask = Task.detached(priority: .utility) {
+                for page in upcomingPages {
+                    guard !Task.isCancelled else { return }
+                    if ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: archiveId, pageNumber: page.pageNumber) != nil {
+                        continue
                     }
-                    continue
-                }
-                if await ImageDiskCache.shared.loadReaderPageAsync(archiveId: archiveId, pageNumber: page.pageNumber) != nil {
-                    continue
-                }
-                _ = try? await RequestConcurrencyLimiter.pagePreload.withPermit {
-                    try Task.checkCancellation()
-                    let client = try LanraragiApiClient(serverUrl: serverUrl, apiKey: apiKey)
-                    if let data = try await client.fetchArchivePage(page: page, archiveId: archiveId) {
-                        _ = await ImageDiskCache.shared.saveReaderPageAsync(data, archiveId: archiveId, pageNumber: page.pageNumber)
-                    }
+                    _ = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: archiveId, pageNumber: page.pageNumber)
                 }
             }
+            return
+        }
+
+        // Keep current page, 1 page behind, and upcoming preload window alive so flipping never wastes in-flight progress.
+        let low = max(0, index - 1)
+        let high = min(pages.count - 1, index + count)
+        let keepPageNumbers = Set((low...high).map { pages[$0].pageNumber })
+
+        preloadTask = Task.detached(priority: .utility) {
+            await ReaderPageLoader.shared.preloadPages(
+                upcomingPages,
+                archiveId: archiveId,
+                serverUrl: serverUrl,
+                apiKey: apiKey,
+                keepPageNumbers: keepPageNumbers
+            )
         }
     }
 
@@ -1206,13 +1213,67 @@ struct ReaderView: View {
     private func cleanupOnExit() {
         preloadTask?.cancel()
         waterfallIndexTask?.cancel()
+        let archiveId = session.archive.id
+        Task.detached(priority: .utility) {
+            await ReaderPageLoader.shared.cancelAll(for: archiveId)
+        }
         if !session.isOffline {
-            ImageDiskCache.shared.clearReaderArchive(session.archive.id)
+            ImageDiskCache.shared.clearReaderArchive(archiveId)
         }
     }
 }
 
 // MARK: - Isolated Self-Managed Page Views (Zero Parent Re-Render During Scrolling)
+
+private func isRequestCancellation(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return true }
+    if case LanraragiApiError.cancelled = error { return true }
+    return false
+}
+
+private struct ReaderPageLoadingView: View {
+    @Environment(\.themePalette) private var palette
+    let pageNumber: Int
+    let progress: Double?
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let progress {
+                let clamped = min(max(progress, 0), 1)
+                ZStack {
+                    Circle()
+                        .stroke(Color.secondary.opacity(0.22), lineWidth: 4)
+                    Circle()
+                        .trim(from: 0, to: clamped)
+                        .stroke(
+                            palette.accent,
+                            style: StrokeStyle(lineWidth: 4, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .animation(.easeOut(duration: 0.12), value: clamped)
+
+                    Text("\(Int((clamped * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(palette.primaryText)
+                }
+                .frame(width: 48, height: 48)
+
+                Text(clamped >= 0.999 ? "正在解码第 \(pageNumber) 页…" : "正在加载第 \(pageNumber) 页…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                    .controlSize(.regular)
+                Text("正在加载第 \(pageNumber) 页…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
 
 private struct PagedImageSlot: View {
     let page: ReaderPage
@@ -1221,6 +1282,8 @@ private struct PagedImageSlot: View {
     @State private var image: NSImage?
     @State private var loadedPageNumber: Int = 0
     @State private var errorMessage: String?
+    @State private var errorPageNumber: Int = 0
+    @State private var downloadProgress: Double? = nil
 
     private var resolvedImage: NSImage? {
         if loadedPageNumber == page.pageNumber, let image {
@@ -1235,7 +1298,7 @@ private struct PagedImageSlot: View {
                 Image(nsImage: resolved)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-            } else if let errorMessage {
+            } else if let errorMessage, errorPageNumber == page.pageNumber {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
                         .font(.largeTitle)
@@ -1247,17 +1310,14 @@ private struct PagedImageSlot: View {
                         .foregroundStyle(.secondary)
                     Button("重试") {
                         self.errorMessage = nil
+                        self.errorPageNumber = 0
+                        self.downloadProgress = nil
                         Task { await load() }
                     }
                     .buttonStyle(.borderedProminent)
                 }
             } else {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在加载第 \(page.pageNumber) 页…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                ReaderPageLoadingView(pageNumber: page.pageNumber, progress: downloadProgress)
             }
         }
         .task(id: "\(session.archive.id)#\(page.pageNumber)") {
@@ -1266,48 +1326,107 @@ private struct PagedImageSlot: View {
     }
 
     private func load() async {
+        let targetArchiveId = session.archive.id
+        let targetPageNumber = page.pageNumber
+
         errorMessage = nil
-        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: session.archive.id, pageNumber: page.pageNumber) {
+        errorPageNumber = 0
+        downloadProgress = nil
+
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
             image = mem
-            loadedPageNumber = page.pageNumber
+            loadedPageNumber = targetPageNumber
             return
         }
         image = nil
         loadedPageNumber = 0
 
         if session.isOffline {
-            if let img = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: session.archive.id, pageNumber: page.pageNumber) {
+            if let img = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+                guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
                 image = img
-                loadedPageNumber = page.pageNumber
+                loadedPageNumber = targetPageNumber
             } else {
+                guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
                 errorMessage = "离线图片文件缺失"
+                errorPageNumber = targetPageNumber
             }
             return
         }
 
-        if let disk = await ImageDiskCache.shared.loadReaderPageAsync(archiveId: session.archive.id, pageNumber: page.pageNumber) {
+        if let disk = await ImageDiskCache.shared.loadReaderPageAsync(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
             image = disk
-            loadedPageNumber = page.pageNumber
+            loadedPageNumber = targetPageNumber
             return
         }
 
-        do {
-            let client = try LanraragiApiClient(serverUrl: session.serverUrl, apiKey: session.apiKey)
-            guard let data = try await client.fetchArchivePage(page: page, archiveId: session.archive.id),
-                  !Task.isCancelled else {
+        let maxAttempts = 2
+        var lastError: String? = nil
+
+        for attempt in 1...maxAttempts {
+            guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
+
+            if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+                image = mem
+                loadedPageNumber = targetPageNumber
+                errorMessage = nil
+                errorPageNumber = 0
+                downloadProgress = nil
                 return
             }
-            if let decoded = await ImageDiskCache.shared.saveReaderPageAsync(data, archiveId: session.archive.id, pageNumber: page.pageNumber) {
-                image = decoded
-                loadedPageNumber = page.pageNumber
-            } else {
-                errorMessage = "图片解码失败"
+
+            downloadProgress = 0
+
+            do {
+                let decoded = try await ReaderPageLoader.shared.loadPage(
+                    page: page,
+                    archiveId: targetArchiveId,
+                    serverUrl: session.serverUrl,
+                    apiKey: session.apiKey,
+                    isForeground: true
+                ) { fraction in
+                    Task { @MainActor in
+                        guard page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
+                        if let fraction {
+                            downloadProgress = fraction
+                        }
+                    }
+                }
+                guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
+
+                if let decoded {
+                    image = decoded
+                    loadedPageNumber = targetPageNumber
+                    errorMessage = nil
+                    errorPageNumber = 0
+                    downloadProgress = nil
+                    return
+                } else {
+                    lastError = "服务器正在准备图片或解码失败，请稍候"
+                }
+            } catch {
+                if Task.isCancelled || isRequestCancellation(error) {
+                    return
+                }
+                lastError = error.localizedDescription
             }
-        } catch {
-            if !(error is CancellationError) {
-                errorMessage = error.localizedDescription
+
+            if attempt < maxAttempts {
+                try? await Task.sleep(nanoseconds: 350_000_000)
             }
         }
+
+        guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            image = mem
+            loadedPageNumber = targetPageNumber
+            downloadProgress = nil
+            return
+        }
+        downloadProgress = nil
+        errorMessage = lastError ?? "图片加载失败"
+        errorPageNumber = targetPageNumber
     }
 }
 
@@ -1319,6 +1438,7 @@ private struct WaterfallPageCell: View {
 
     @State private var image: NSImage?
     @State private var errorMessage: String?
+    @State private var downloadProgress: Double? = nil
 
     var body: some View {
         let targetHeight = max(containerSize.height * 0.96, 300) * zoomScale
@@ -1343,6 +1463,7 @@ private struct WaterfallPageCell: View {
                         .foregroundStyle(.secondary)
                     Button("重试") {
                         self.errorMessage = nil
+                        self.downloadProgress = nil
                         Task { await load() }
                     }
                     .controlSize(.small)
@@ -1350,14 +1471,9 @@ private struct WaterfallPageCell: View {
                 .frame(width: min(targetHeight * 0.72, maxFitWidth), height: targetHeight * 0.6)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             } else {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    Text("第 \(page.pageNumber) 页")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: min(targetHeight * 0.72, maxFitWidth), height: targetHeight)
-                .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                ReaderPageLoadingView(pageNumber: page.pageNumber, progress: downloadProgress)
+                    .frame(width: min(targetHeight * 0.72, maxFitWidth), height: targetHeight)
+                    .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
             }
         }
         .task(id: "\(session.archive.id)#\(page.pageNumber)") {
@@ -1371,42 +1487,91 @@ private struct WaterfallPageCell: View {
     }
 
     private func load() async {
+        let targetArchiveId = session.archive.id
+        let targetPageNumber = page.pageNumber
         errorMessage = nil
-        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: session.archive.id, pageNumber: page.pageNumber) {
+        downloadProgress = nil
+
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
             image = mem
             return
         }
 
         if session.isOffline {
-            if let img = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: session.archive.id, pageNumber: page.pageNumber) {
+            if let img = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+                guard !Task.isCancelled else { return }
                 image = img
-            } else {
+            } else if !Task.isCancelled {
                 errorMessage = "离线图片文件缺失"
             }
             return
         }
 
-        if let disk = await ImageDiskCache.shared.loadReaderPageAsync(archiveId: session.archive.id, pageNumber: page.pageNumber) {
+        if let disk = await ImageDiskCache.shared.loadReaderPageAsync(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            guard !Task.isCancelled else { return }
             image = disk
             return
         }
 
-        do {
-            let client = try LanraragiApiClient(serverUrl: session.serverUrl, apiKey: session.apiKey)
-            guard let data = try await client.fetchArchivePage(page: page, archiveId: session.archive.id),
-                  !Task.isCancelled else {
+        let maxAttempts = 2
+        var lastError: String? = nil
+
+        for attempt in 1...maxAttempts {
+            guard !Task.isCancelled else { return }
+
+            if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+                image = mem
+                errorMessage = nil
+                downloadProgress = nil
                 return
             }
-            if let decoded = await ImageDiskCache.shared.saveReaderPageAsync(data, archiveId: session.archive.id, pageNumber: page.pageNumber) {
-                image = decoded
-            } else {
-                errorMessage = "图片解码失败"
+
+            downloadProgress = 0
+
+            do {
+                let decoded = try await ReaderPageLoader.shared.loadPage(
+                    page: page,
+                    archiveId: targetArchiveId,
+                    serverUrl: session.serverUrl,
+                    apiKey: session.apiKey,
+                    isForeground: true
+                ) { fraction in
+                    Task { @MainActor in
+                        if let fraction {
+                            downloadProgress = fraction
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+
+                if let decoded {
+                    image = decoded
+                    errorMessage = nil
+                    downloadProgress = nil
+                    return
+                } else {
+                    lastError = "服务器正在准备图片或解码失败，请稍候"
+                }
+            } catch {
+                if Task.isCancelled || isRequestCancellation(error) {
+                    return
+                }
+                lastError = error.localizedDescription
             }
-        } catch {
-            if !(error is CancellationError) {
-                errorMessage = error.localizedDescription
+
+            if attempt < maxAttempts {
+                try? await Task.sleep(nanoseconds: 350_000_000)
             }
         }
+
+        guard !Task.isCancelled else { return }
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            image = mem
+            downloadProgress = nil
+            return
+        }
+        downloadProgress = nil
+        errorMessage = lastError ?? "图片加载失败"
     }
 }
 

@@ -64,6 +64,8 @@ final class AppState: ObservableObject {
 
     // MARK: - Library, Categories & Bookmarks
     @Published var archives: [ArchiveItem] = []
+    /// Unfiltered full-library snapshot used to back Reading History without being overwritten by category/search views.
+    @Published private(set) var fullLibraryArchives: [ArchiveItem] = []
     @Published var categories: [CategoryItem] = []
     @Published var bookmarkCategoryId: String = ""
     @Published var totalCount: Int = 0
@@ -95,6 +97,8 @@ final class AppState: ObservableObject {
     }
 
     private var libraryRequestToken: Int = 0
+    /// The categoryId currently loaded into `archives` ("" = full library, nil = not yet loaded).
+    private var loadedCategoryId: String? = nil
     private var searchDebounceTask: Task<Void, Never>?
 
     var activeProfile: ServerProfile? {
@@ -131,7 +135,8 @@ final class AppState: ObservableObject {
     }
 
     var historyArchives: [ArchiveItem] {
-        archives
+        let source = fullLibraryArchives.isEmpty ? archives : fullLibraryArchives
+        return source
             .filter { $0.lastReadTime > 0 || $0.progress > 0 }
             .sorted { lhs, rhs in
                 if lhs.lastReadTime != rhs.lastReadTime {
@@ -199,6 +204,8 @@ final class AppState: ObservableObject {
         SettingsStore.shared.activeServerId = profileId
         serverInfo = nil
         archives = []
+        fullLibraryArchives = []
+        loadedCategoryId = nil
         categories = []
         tankoubons = []
         bookmarkCategoryId = ""
@@ -216,11 +223,15 @@ final class AppState: ObservableObject {
         if activeProfile == nil {
             serverInfo = nil
             archives = []
+            fullLibraryArchives = []
+            loadedCategoryId = nil
             categories = []
             tankoubons = []
             bookmarkCategoryId = ""
             totalCount = 0
         } else if let profile = activeProfile {
+            fullLibraryArchives = []
+            loadedCategoryId = nil
             restoreCachedLibrary(for: profile.serverUrl)
             Task { await refreshLibrary(silent: true) }
         }
@@ -231,12 +242,13 @@ final class AppState: ObservableObject {
     private func restoreCachedLibrary(for serverUrl: String) {
         guard let cached = ImageDiskCache.shared.loadLibraryIndex(serverUrl: serverUrl) else { return }
         archives = cached.archives
+        fullLibraryArchives = cached.archives
+        loadedCategoryId = ""
         categories = cached.categories
         totalCount = cached.archives.count
     }
 
     func selectSection(_ section: SidebarSection) {
-        let previousCategory = activeCategoryId
         selectedSection = section
         tankoubonReturnSection = nil
         if section == .tankoubons {
@@ -244,8 +256,16 @@ final class AppState: ObservableObject {
         }
         switch section {
         case .library, .category:
-            if previousCategory != activeCategoryId {
+            if loadedCategoryId != activeCategoryId {
+                if section == .library && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !fullLibraryArchives.isEmpty {
+                    archives = fullLibraryArchives
+                    totalCount = max(totalCount, fullLibraryArchives.count)
+                }
                 Task { await refreshLibrary(silent: false) }
+            }
+        case .history:
+            if fullLibraryArchives.isEmpty && activeProfile != nil {
+                Task { await refreshHistorySource() }
             }
         case .tankoubons:
             if tankoubons.isEmpty && activeProfile != nil {
@@ -259,6 +279,24 @@ final class AppState: ObservableObject {
             DownloadManager.shared.reloadDownloaded()
         default:
             break
+        }
+    }
+
+    private func refreshHistorySource() async {
+        guard let profile = activeProfile else { return }
+        do {
+            let client = try LanraragiApiClient(serverUrl: profile.serverUrl, apiKey: profile.apiKey)
+            let page = try await client.fetchArchiveIndexPage(
+                start: 0,
+                length: serverPageSize,
+                sortBy: librarySettings.sortMode.serverKey,
+                descending: !librarySettings.sortAscending,
+                filter: "",
+                categoryId: ""
+            )
+            fullLibraryArchives = page.archives
+        } catch {
+            AppLog.warn("history", "refresh history source failed: \(error.localizedDescription)")
         }
     }
 
@@ -333,6 +371,7 @@ final class AppState: ObservableObject {
             guard token == libraryRequestToken else { return }
 
             archives = firstPage.archives
+            loadedCategoryId = categoryId
             totalCount = firstPage.total
             if let loadedCategories {
                 categories = loadedCategories
@@ -346,6 +385,7 @@ final class AppState: ObservableObject {
             libraryError = nil
 
             if filter.isEmpty && categoryId.isEmpty {
+                fullLibraryArchives = firstPage.archives
                 ImageDiskCache.shared.saveLibraryIndex(
                     serverUrl: profile.serverUrl,
                     archives: firstPage.archives,
@@ -378,13 +418,15 @@ final class AppState: ObservableObject {
 
         do {
             let client = try LanraragiApiClient(serverUrl: profile.serverUrl, apiKey: profile.apiKey)
+            let filter = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let categoryId = activeCategoryId
             let page = try await client.fetchArchiveIndexPage(
                 start: archives.count,
                 length: serverPageSize,
                 sortBy: librarySettings.sortMode.serverKey,
                 descending: !librarySettings.sortAscending,
-                filter: searchText.trimmingCharacters(in: .whitespacesAndNewlines),
-                categoryId: activeCategoryId
+                filter: filter,
+                categoryId: categoryId
             )
             guard token == libraryRequestToken else { return }
             if page.archives.isEmpty {
@@ -394,6 +436,11 @@ final class AppState: ObservableObject {
             let existingIds = Set(archives.map(\.id))
             let fresh = page.archives.filter { !existingIds.contains($0.id) }
             archives.append(contentsOf: fresh)
+            if filter.isEmpty && categoryId.isEmpty {
+                let fullIds = Set(fullLibraryArchives.map(\.id))
+                let freshFull = page.archives.filter { !fullIds.contains($0.id) }
+                fullLibraryArchives.append(contentsOf: freshFull)
+            }
             totalCount = max(page.total, archives.count)
         } catch {
             AppLog.warn("library", "load more failed: \(error.localizedDescription)")
@@ -478,7 +525,7 @@ final class AppState: ObservableObject {
         let client = try makeApiClient()
         try await client.deleteCategory(id: id)
         if activeCategoryId == id {
-            selectedSection = .library
+            selectSection(.library)
         }
         if bookmarkCategoryId == id {
             bookmarkCategoryId = ""
@@ -602,7 +649,9 @@ final class AppState: ObservableObject {
             return
         }
         guard let profile = activeProfile else { return }
-        let latest = archives.first(where: { $0.id == archive.id }) ?? archive
+        let latest = archives.first(where: { $0.id == archive.id })
+            ?? fullLibraryArchives.first(where: { $0.id == archive.id })
+            ?? archive
         activeReader = ReaderSession(
             archive: latest,
             fromStart: fromStart,
@@ -635,11 +684,21 @@ final class AppState: ObservableObject {
 
     func recordProgress(archiveId: String, pageNumber: Int) {
         let now = Int(Date().timeIntervalSince1970)
+        var updatedItem: ArchiveItem? = nil
         if let idx = archives.firstIndex(where: { $0.id == archiveId }) {
-            archives[idx] = archives[idx].withProgress(pageNumber, readAt: now)
+            let updated = archives[idx].withProgress(pageNumber, readAt: now)
+            archives[idx] = updated
+            updatedItem = updated
         }
         if let idx = randomArchives.firstIndex(where: { $0.id == archiveId }) {
-            randomArchives[idx] = randomArchives[idx].withProgress(pageNumber, readAt: now)
+            let updated = randomArchives[idx].withProgress(pageNumber, readAt: now)
+            randomArchives[idx] = updated
+            updatedItem = updatedItem ?? updated
+        }
+        if let idx = fullLibraryArchives.firstIndex(where: { $0.id == archiveId }) {
+            fullLibraryArchives[idx] = fullLibraryArchives[idx].withProgress(pageNumber, readAt: now)
+        } else if let updatedItem {
+            fullLibraryArchives.append(updatedItem)
         }
     }
 
@@ -648,6 +707,7 @@ final class AppState: ObservableObject {
         let client = try LanraragiApiClient(serverUrl: profile.serverUrl, apiKey: profile.apiKey)
         try await client.deleteArchive(archiveId: archiveId)
         archives.removeAll { $0.id == archiveId }
+        fullLibraryArchives.removeAll { $0.id == archiveId }
         randomArchives.removeAll { $0.id == archiveId }
         totalCount = max(0, totalCount - 1)
         ImageDiskCache.shared.removeCover(serverUrl: profile.serverUrl, archiveId: archiveId)
@@ -825,6 +885,7 @@ final class AppState: ObservableObject {
 
         if !deletedIds.isEmpty {
             archives.removeAll { deletedIds.contains($0.id) }
+            fullLibraryArchives.removeAll { deletedIds.contains($0.id) }
             randomArchives.removeAll { deletedIds.contains($0.id) }
             totalCount = max(0, totalCount - deletedIds.count)
             if let infoId = activeInfo?.archive.id, deletedIds.contains(infoId) {

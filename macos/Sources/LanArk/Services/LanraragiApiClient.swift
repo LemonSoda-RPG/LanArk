@@ -514,12 +514,26 @@ final class LanraragiApiClient: Sendable {
         return try await fetchImage(url: url, archiveId: archiveId, pageNumber: page)
     }
 
-    func fetchArchivePage(page: ReaderPage, archiveId: String) async throws -> Data? {
+    func fetchArchivePage(
+        page: ReaderPage,
+        archiveId: String,
+        onProgress: (@Sendable (Double?) -> Void)? = nil
+    ) async throws -> Data? {
         let url = try resolveArchivePageUrl(page.path)
-        return try await fetchImage(url: url, archiveId: archiveId, pageNumber: page.pageNumber)
+        return try await fetchImage(
+            url: url,
+            archiveId: archiveId,
+            pageNumber: page.pageNumber,
+            onProgress: onProgress
+        )
     }
 
-    private func fetchImage(url: URL, archiveId: String, pageNumber: Int) async throws -> Data? {
+    private func fetchImage(
+        url: URL,
+        archiveId: String,
+        pageNumber: Int,
+        onProgress: (@Sendable (Double?) -> Void)? = nil
+    ) async throws -> Data? {
         let sameOrigin = isSameOrigin(url)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         request.httpMethod = "GET"
@@ -534,7 +548,14 @@ final class LanraragiApiClient: Sendable {
             }
         }
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response): (Data, URLResponse)
+        if let onProgress {
+            let delegate = ImageDownloadProgressDelegate(onProgress: onProgress)
+            (data, response) = try await session.data(for: request, delegate: delegate)
+        } else {
+            (data, response) = try await session.data(for: request)
+        }
+
         guard let http = response as? HTTPURLResponse else {
             throw LanraragiApiError.invalidResponse("无法识别服务器响应")
         }
@@ -552,6 +573,7 @@ final class LanraragiApiClient: Sendable {
         if isDocumentContentType(contentType) {
             throw LanraragiApiError.documentInsteadOfImage(contentType)
         }
+        onProgress?(1.0)
         return data.isEmpty ? nil : data
     }
 
@@ -680,5 +702,53 @@ final class LanraragiApiClient: Sendable {
             return true
         }
         return contentType.hasPrefix("application/") && contentType.hasSuffix("+xml")
+    }
+}
+
+private final class ImageDownloadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Double?) -> Void
+    private var observation: NSKeyValueObservation?
+    private let lock = NSLock()
+    private var lastReported: Double = -1
+    private var lastReportTime: TimeInterval = 0
+
+    init(onProgress: @escaping @Sendable (Double?) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let obs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+            guard let self else { return }
+            let total = progress.totalUnitCount
+            let completed = progress.completedUnitCount
+            guard total > 0 else { return }
+
+            let fraction = min(max(Double(completed) / Double(total), 0), 1)
+            let now = CFAbsoluteTimeGetCurrent()
+
+            self.lock.lock()
+            let shouldEmit = (fraction >= 1.0)
+                || (self.lastReported < 0)
+                || (fraction - self.lastReported >= 0.02 && now - self.lastReportTime >= 0.04)
+            if shouldEmit {
+                self.lastReported = fraction
+                self.lastReportTime = now
+            }
+            self.lock.unlock()
+
+            if shouldEmit {
+                self.onProgress(fraction)
+            }
+        }
+        lock.lock()
+        observation = obs
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        observation?.invalidate()
+        observation = nil
+        lock.unlock()
     }
 }
