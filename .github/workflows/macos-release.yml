@@ -53,6 +53,31 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved macOS release: tag=${TAG}, version=${VERSION}"
 
+      - name: Download Manga109 RF-DETR CoreML model
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q huggingface_hub
+          python3 - <<'PY'
+          from huggingface_hub import snapshot_download
+          snapshot_download(
+              repo_id="forkger/manga-panel-rfdetr",
+              allow_patterns=[
+                  "manga-panel-rfdetr-med-576-fp16.mlpackage/*",
+                  "manga-panel-rfdetr-med-576-fp16.mlpackage/**/*",
+                  "NOTICE",
+              ],
+              local_dir="/tmp/rfdetr_repo",
+          )
+          PY
+          mkdir -p macos/Resources
+          rm -rf macos/Resources/MangaPanelRFDETR.mlpackage macos/Resources/MangaPanelRFDETR.NOTICE
+          cp -R /tmp/rfdetr_repo/manga-panel-rfdetr-med-576-fp16.mlpackage macos/Resources/MangaPanelRFDETR.mlpackage
+          if [ -f /tmp/rfdetr_repo/NOTICE ]; then
+            cp /tmp/rfdetr_repo/NOTICE macos/Resources/MangaPanelRFDETR.NOTICE
+          fi
+          du -sh macos/Resources/MangaPanelRFDETR.mlpackage
+
       - name: Build LanArk.app and LanArk-macOS.dmg
         shell: bash
         env:
@@ -72,6 +97,8 @@ jobs:
           set -euo pipefail
           if [ -n "$CUSTOM_NOTES" ]; then
             printf '%s\n' "$CUSTOM_NOTES" > /tmp/release_notes.md
+          elif [ -f macos/RELEASE_NOTES.md ]; then
+            cp macos/RELEASE_NOTES.md /tmp/release_notes.md
           else
             cat > /tmp/release_notes.md << EOF
           ## LanArk for macOS v${APP_VERSION}

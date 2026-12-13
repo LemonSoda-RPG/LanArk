@@ -533,6 +533,7 @@ enum ReaderMode: Int, CaseIterable, Codable, Identifiable, Sendable {
     case singlePage = 0
     case doublePage = 1
     case waterfall = 2
+    case guidedPanel = 3
 
     var id: Int { rawValue }
 
@@ -541,6 +542,7 @@ enum ReaderMode: Int, CaseIterable, Codable, Identifiable, Sendable {
         case .singlePage: return "单页"
         case .doublePage: return "双页"
         case .waterfall: return "瀑布流"
+        case .guidedPanel: return "分镜"
         }
     }
 
@@ -549,6 +551,7 @@ enum ReaderMode: Int, CaseIterable, Codable, Identifiable, Sendable {
         case .singlePage: return "doc"
         case .doublePage: return "book.pages"
         case .waterfall: return "rectangle.grid.1x2"
+        case .guidedPanel: return "rectangle.split.2x2"
         }
     }
 }

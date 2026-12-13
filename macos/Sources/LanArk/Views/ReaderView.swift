@@ -45,6 +45,12 @@ struct ReaderView: View {
     @State private var editingStampText: String = ""
     @StateObject private var swipeMonitor = TrackpadSwipeMonitor()
 
+    // Guided Panel Mode (漫画分镜模式)
+    @State private var currentPanels: [CGRect] = []
+    @State private var currentPanelIndex: Int = 0
+    @State private var showFullPageInGuided: Bool = false
+    @State private var pendingPanelLandingToLast: Bool = false
+
     private var mode: ReaderMode { appState.readerSettings.mode }
     private var direction: ReadingDirection { appState.readerSettings.direction }
     private var doublePageOffset: Bool { appState.readerSettings.doublePageCoverOffset }
@@ -168,8 +174,21 @@ struct ReaderView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
             isFullScreen = false
         }
-        .onChange(of: appState.readerSettings.mode) { _, _ in
+        .onChange(of: appState.readerSettings.mode) { _, newMode in
+            if newMode == .guidedPanel {
+                zoomScale = 1.0
+                panOffset = .zero
+                currentPanelIndex = 0
+                showFullPageInGuided = false
+                pendingPanelLandingToLast = false
+            }
             configureSwipeMonitor()
+        }
+        .onChange(of: appState.readerSettings.direction) { _, _ in
+            if mode == .guidedPanel {
+                currentPanelIndex = 0
+                pendingPanelLandingToLast = false
+            }
         }
         .onChange(of: zoomScale) { _, _ in
             configureSwipeMonitor()
@@ -196,6 +215,8 @@ struct ReaderView: View {
             doublePageCanvas
         case .waterfall:
             waterfallCanvas
+        case .guidedPanel:
+            guidedPanelCanvas
         }
     }
 
@@ -304,6 +325,105 @@ struct ReaderView: View {
         }
     }
 
+    private var guidedPanelCanvas: some View {
+        GeometryReader { geo in
+            ZStack {
+                if currentIndex >= 0 && currentIndex < pages.count {
+                    GuidedPanelPageSlot(
+                        page: pages[currentIndex],
+                        session: session,
+                        isRTL: direction == .rightToLeft,
+                        viewportSize: geo.size,
+                        panels: $currentPanels,
+                        currentPanelIndex: $currentPanelIndex,
+                        showFullPage: $showFullPageInGuided,
+                        pendingLandToLast: $pendingPanelLandingToLast,
+                        onTapLeft: { handleHorizontalKey(isLeft: true) },
+                        onTapRight: { handleHorizontalKey(isLeft: false) },
+                        onTapCenter: { goNext() }
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        guidedPanelHudPill
+                    }
+                    .padding(.trailing, 16)
+                    .padding(.bottom, controlsVisible ? 64 : 18)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .onAppear { viewportSize = geo.size }
+            .onChange(of: geo.size) { _, newSize in viewportSize = newSize }
+        }
+    }
+
+    private var guidedPanelHudPill: some View {
+        let total = currentPanels.count
+        let statusText: String = {
+            if showFullPageInGuided {
+                return total > 1 ? "整页预览 · \(total) 格" : "整页"
+            }
+            if total > 1 {
+                let displayIdx = min(currentPanelIndex + 1, total)
+                return "第 \(displayIdx)/\(total) 格"
+            }
+            return "整页"
+        }()
+
+        return HStack(spacing: 8) {
+            if MangaPanelDetector.isCoreMLActive {
+                Text("AI")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(palette.accent, in: Capsule())
+            }
+
+            Text(statusText)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(.primary)
+
+            Divider()
+                .frame(height: 12)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    showFullPageInGuided.toggle()
+                }
+            } label: {
+                Label(showFullPageInGuided ? "分镜" : "整页", systemImage: showFullPageInGuided ? "rectangle.split.2x2" : "rectangle")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help(showFullPageInGuided ? "切回分镜放大" : "查看整页分镜框")
+
+            Divider()
+                .frame(height: 12)
+
+            Button {
+                appState.readerSettings.direction = (direction == .rightToLeft) ? .leftToRight : .rightToLeft
+            } label: {
+                Text(direction == .rightToLeft ? "从右到左" : "从左到右")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("切换分镜阅读顺序（从右到左 / 从左到右）")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+    }
+
     // MARK: - Top & Bottom HUD
 
     private var topBar: some View {
@@ -366,7 +486,7 @@ struct ReaderView: View {
             .labelsHidden()
             .pickerStyle(.segmented)
             .fixedSize()
-            .help("切换阅读模式（单页 / 双页 / 瀑布流）")
+            .help("切换阅读模式（单页 / 双页 / 瀑布流 / 分镜）")
 
             // Quick Bookmark
             if !session.isOffline {
@@ -1042,6 +1162,22 @@ struct ReaderView: View {
 
     private func goNext() {
         guard !pages.isEmpty else { return }
+        if mode == .guidedPanel {
+            if !showFullPageInGuided && currentPanels.count > 1 && currentPanelIndex + 1 < currentPanels.count {
+                currentPanelIndex += 1
+                return
+            }
+            if currentIndex >= pages.count - 1 {
+                if appState.readerSettings.returnHomeAfterLastPage {
+                    closeReader()
+                }
+                return
+            }
+            pendingPanelLandingToLast = false
+            currentPanelIndex = 0
+            jumpToIndex(currentIndex + 1)
+            return
+        }
         let currentEndIndex: Int
         if mode == .doublePage {
             currentEndIndex = spreadIndices(for: currentIndex).last ?? currentIndex
@@ -1061,6 +1197,16 @@ struct ReaderView: View {
 
     private func goPrevious() {
         guard !pages.isEmpty else { return }
+        if mode == .guidedPanel {
+            if !showFullPageInGuided && currentPanels.count > 1 && currentPanelIndex > 0 {
+                currentPanelIndex -= 1
+                return
+            }
+            guard currentIndex > 0 else { return }
+            pendingPanelLandingToLast = true
+            jumpToIndex(currentIndex - 1)
+            return
+        }
         if mode == .doublePage {
             let currentSpread = spreadIndices(for: currentIndex)
             let prevTarget = max((currentSpread.first ?? currentIndex) - 1, 0)
@@ -1072,6 +1218,12 @@ struct ReaderView: View {
 
     private func jumpToIndex(_ index: Int) {
         guard index >= 0 && index < pages.count else { return }
+        if index != currentIndex {
+            currentPanels = []
+            if !pendingPanelLandingToLast {
+                currentPanelIndex = 0
+            }
+        }
         currentIndex = index
         panOffset = .zero
         preloadAround(index: index)
@@ -1216,6 +1368,7 @@ struct ReaderView: View {
         let archiveId = session.archive.id
         Task.detached(priority: .utility) {
             await ReaderPageLoader.shared.cancelAll(for: archiveId)
+            await MangaPanelCache.shared.clear(for: archiveId)
         }
         if !session.isOffline {
             ImageDiskCache.shared.clearReaderArchive(archiveId)
@@ -1427,6 +1580,282 @@ private struct PagedImageSlot: View {
         downloadProgress = nil
         errorMessage = lastError ?? "图片加载失败"
         errorPageNumber = targetPageNumber
+    }
+}
+
+private struct GuidedPanelPageSlot: View {
+    @Environment(\.themePalette) private var palette
+    let page: ReaderPage
+    let session: ReaderSession
+    let isRTL: Bool
+    let viewportSize: CGSize
+    @Binding var panels: [CGRect]
+    @Binding var currentPanelIndex: Int
+    @Binding var showFullPage: Bool
+    @Binding var pendingLandToLast: Bool
+    let onTapLeft: () -> Void
+    let onTapRight: () -> Void
+    let onTapCenter: () -> Void
+
+    @State private var image: NSImage?
+    @State private var loadedPageNumber: Int = 0
+    @State private var errorMessage: String?
+    @State private var errorPageNumber: Int = 0
+    @State private var downloadProgress: Double? = nil
+
+    private var resolvedImage: NSImage? {
+        if loadedPageNumber == page.pageNumber, let image {
+            return image
+        }
+        return ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: session.archive.id, pageNumber: page.pageNumber)
+    }
+
+    var body: some View {
+        let W = max(viewportSize.width, 1)
+        let H = max(viewportSize.height, 1)
+
+        ZStack {
+            if let resolved = resolvedImage {
+                let imgAspect = resolved.size.width / max(resolved.size.height, 1)
+                let viewAspect = W / H
+                let fitW = (imgAspect > viewAspect) ? W : (H * imgAspect)
+                let fitH = (imgAspect > viewAspect) ? (W / max(imgAspect, 0.01)) : H
+                let isZoomedPanel = !showFullPage && panels.count > 1 && currentPanelIndex >= 0 && currentPanelIndex < panels.count
+                let activePanel: CGRect = isZoomedPanel ? panels[currentPanelIndex] : CGRect(x: 0, y: 0, width: 1, height: 1)
+
+                let scale: CGFloat = {
+                    guard isZoomedPanel else { return 1.0 }
+                    let pW = max(activePanel.width * fitW, 1)
+                    let pH = max(activePanel.height * fitH, 1)
+                    let raw = min((W * 0.94) / pW, (H * 0.94) / pH)
+                    return min(max(raw, 1.0), 5.0)
+                }()
+                let offsetX: CGFloat = isZoomedPanel ? -((activePanel.midX - 0.5) * fitW) * scale : 0
+                let offsetY: CGFloat = isZoomedPanel ? -((activePanel.midY - 0.5) * fitH) * scale : 0
+
+                ZStack(alignment: .topLeading) {
+                    Image(nsImage: resolved)
+                        .resizable()
+                        .frame(width: fitW, height: fitH)
+
+                    if isZoomedPanel {
+                        let cutout = CGRect(
+                            x: activePanel.minX * fitW,
+                            y: activePanel.minY * fitH,
+                            width: activePanel.width * fitW,
+                            height: activePanel.height * fitH
+                        )
+                        Path { path in
+                            path.addRect(CGRect(x: 0, y: 0, width: fitW, height: fitH))
+                            path.addRect(cutout)
+                        }
+                        .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+                        .allowsHitTesting(false)
+                    } else if showFullPage && panels.count > 1 {
+                        ForEach(Array(panels.enumerated()), id: \.offset) { idx, rect in
+                            let boxW = rect.width * fitW
+                            let boxH = rect.height * fitH
+                            let isCurrent = (idx == currentPanelIndex)
+                            ZStack(alignment: isRTL ? .topTrailing : .topLeading) {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(isCurrent ? palette.accent.opacity(0.14) : Color.black.opacity(0.06))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .stroke(isCurrent ? palette.accent : Color.white.opacity(0.85), lineWidth: isCurrent ? 2.5 : 1.5)
+                                    )
+                                Text("\(idx + 1)")
+                                    .font(.caption2.monospacedDigit().weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(isCurrent ? palette.accent : Color.black.opacity(0.72), in: Capsule())
+                                    .padding(5)
+                            }
+                            .frame(width: boxW, height: boxH)
+                            .offset(x: rect.minX * fitW, y: rect.minY * fitH)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                currentPanelIndex = idx
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    showFullPage = false
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: fitW, height: fitH)
+                .scaleEffect(scale, anchor: .center)
+                .offset(x: offsetX, y: offsetY)
+                .animation(.easeInOut(duration: 0.28), value: currentPanelIndex)
+                .animation(.easeInOut(duration: 0.24), value: showFullPage)
+            } else if let errorMessage, errorPageNumber == page.pageNumber {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("第 \(page.pageNumber) 页加载失败")
+                        .font(.headline)
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("重试") {
+                        self.errorMessage = nil
+                        self.errorPageNumber = 0
+                        self.downloadProgress = nil
+                        Task { await loadAndDetect() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ReaderPageLoadingView(pageNumber: page.pageNumber, progress: downloadProgress)
+            }
+        }
+        .frame(width: W, height: H)
+        .contentShape(Rectangle())
+        .onTapGesture { location in
+            guard !showFullPage else { return }
+            let ratio = location.x / W
+            if ratio < 0.25 {
+                onTapLeft()
+            } else if ratio > 0.75 {
+                onTapRight()
+            } else {
+                onTapCenter()
+            }
+        }
+        .task(id: "\(session.archive.id)#\(page.pageNumber)#\(isRTL)") {
+            await loadAndDetect()
+        }
+    }
+
+    private func loadAndDetect() async {
+        let targetArchiveId = session.archive.id
+        let targetPageNumber = page.pageNumber
+        let targetRTL = isRTL
+
+        guard let loaded = await loadImage(archiveId: targetArchiveId, pageNumber: targetPageNumber) else {
+            return
+        }
+        guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
+
+        let detected = await MangaPanelCache.shared.panels(
+            for: loaded,
+            archiveId: targetArchiveId,
+            pageNumber: targetPageNumber,
+            isRTL: targetRTL
+        )
+        guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId, isRTL == targetRTL else { return }
+
+        panels = detected
+        if pendingLandToLast {
+            currentPanelIndex = max(detected.count - 1, 0)
+            pendingLandToLast = false
+        } else if currentPanelIndex >= detected.count {
+            currentPanelIndex = 0
+        }
+    }
+
+    private func loadImage(archiveId targetArchiveId: String, pageNumber targetPageNumber: Int) async -> NSImage? {
+        errorMessage = nil
+        errorPageNumber = 0
+        downloadProgress = nil
+
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            image = mem
+            loadedPageNumber = targetPageNumber
+            return mem
+        }
+        image = nil
+        loadedPageNumber = 0
+
+        if session.isOffline {
+            if let img = await OfflineArchiveStore.shared.loadPageImageAsync(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+                guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return nil }
+                image = img
+                loadedPageNumber = targetPageNumber
+                return img
+            } else {
+                guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return nil }
+                errorMessage = "离线图片文件缺失"
+                errorPageNumber = targetPageNumber
+                return nil
+            }
+        }
+
+        if let disk = await ImageDiskCache.shared.loadReaderPageAsync(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return nil }
+            image = disk
+            loadedPageNumber = targetPageNumber
+            return disk
+        }
+
+        let maxAttempts = 2
+        var lastError: String? = nil
+
+        for attempt in 1...maxAttempts {
+            guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return nil }
+
+            if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+                image = mem
+                loadedPageNumber = targetPageNumber
+                errorMessage = nil
+                errorPageNumber = 0
+                downloadProgress = nil
+                return mem
+            }
+
+            downloadProgress = 0
+
+            do {
+                let decoded = try await ReaderPageLoader.shared.loadPage(
+                    page: page,
+                    archiveId: targetArchiveId,
+                    serverUrl: session.serverUrl,
+                    apiKey: session.apiKey,
+                    isForeground: true
+                ) { fraction in
+                    Task { @MainActor in
+                        guard page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return }
+                        if let fraction {
+                            downloadProgress = fraction
+                        }
+                    }
+                }
+                guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return nil }
+
+                if let decoded {
+                    image = decoded
+                    loadedPageNumber = targetPageNumber
+                    errorMessage = nil
+                    errorPageNumber = 0
+                    downloadProgress = nil
+                    return decoded
+                } else {
+                    lastError = "服务器正在准备图片或解码失败，请稍候"
+                }
+            } catch {
+                if Task.isCancelled || isRequestCancellation(error) {
+                    return nil
+                }
+                lastError = error.localizedDescription
+            }
+
+            if attempt < maxAttempts {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+        }
+
+        guard !Task.isCancelled, page.pageNumber == targetPageNumber, session.archive.id == targetArchiveId else { return nil }
+        if let mem = ImageDiskCache.shared.cachedReaderPageInMemory(archiveId: targetArchiveId, pageNumber: targetPageNumber) {
+            image = mem
+            loadedPageNumber = targetPageNumber
+            downloadProgress = nil
+            return mem
+        }
+        downloadProgress = nil
+        errorMessage = lastError ?? "图片加载失败"
+        errorPageNumber = targetPageNumber
+        return nil
     }
 }
 

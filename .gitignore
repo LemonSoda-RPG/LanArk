@@ -38,4 +38,7 @@
 /macos/.build/
 /macos/.swiftpm/
 /macos/dist/
+/macos/Resources/*.mlpackage
+/macos/Resources/*.mlmodelc
+/macos/Resources/*.NOTICE
 /LANraragi/

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # macOS 客户端独立版本号（与鸿蒙端版本号分开管理；GitHub Release 标签请使用 macos-v${APP_VERSION}）
-APP_VERSION="${APP_VERSION:-1.0.3}"
+APP_VERSION="${APP_VERSION:-1.0.4}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -34,6 +34,13 @@ if [ "$MODE" != "--dmg-only" ]; then
 
     if [ -f "$SCRIPT_DIR/Resources/AppIcon.icns" ]; then
         cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+    fi
+
+    if [ -d "$SCRIPT_DIR/Resources/MangaPanelRFDETR.mlpackage" ]; then
+        cp -R "$SCRIPT_DIR/Resources/MangaPanelRFDETR.mlpackage" "$APP_DIR/Contents/Resources/MangaPanelRFDETR.mlpackage"
+    fi
+    if [ -f "$SCRIPT_DIR/Resources/MangaPanelRFDETR.NOTICE" ]; then
+        cp "$SCRIPT_DIR/Resources/MangaPanelRFDETR.NOTICE" "$APP_DIR/Contents/Resources/MangaPanelRFDETR.NOTICE"
     fi
 
     cat > "$APP_DIR/Contents/Info.plist" << EOF
