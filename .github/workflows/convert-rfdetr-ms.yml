@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       msl_version:
-        description: "MindSpore Lite version"
+        description: "MindSpore Lite version (device-side)"
         required: false
         default: "2.9.0"
 
@@ -18,39 +18,80 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work out
+
+          echo "=== Downloading RF-DETR ONNX ==="
           curl -fL --retry 3 \
             "https://huggingface.co/forkger/manga-panel-rfdetr/resolve/main/manga-panel-rfdetr-med-576.onnx" \
             -o work/manga-panel-rfdetr-med-576.onnx
           ls -lh work/manga-panel-rfdetr-med-576.onnx
 
-          curl -fL --retry 3 \
-            "https://ms-release.obs.cn-north-4.myhuaweicloud.com/${MSL_VER}/MindSpore/lite/release/linux/x86_64/mindspore-lite-${MSL_VER}-linux-x64.tar.gz" \
-            -o "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz"
+          echo "=== Resolving MindSpore Lite ${MSL_VER} device-side URL ==="
+          MSL_URL=$(python3 - <<'PY'
+          import os, re, urllib.request
+          ver = os.environ["MSL_VER"]
+          html = urllib.request.urlopen(
+              "https://www.mindspore.cn/lite/docs/zh-CN/master/use/downloads.html",
+              timeout=30,
+          ).read().decode("utf-8", errors="ignore")
+          pat = rf'https://[^\s"\'<>]+mindspore-lite-{re.escape(ver)}-linux-x64\.tar\.gz'
+          urls = sorted(set(re.findall(pat, html)))
+          device_urls = [
+              u for u in urls
+              if not any(k in u.lower() for k in ("cloud_fusion", "ascend", "nnie", "cuda", "gpu"))
+          ]
+          if device_urls:
+              print(device_urls[0])
+          elif urls:
+              print(urls[0])
+          else:
+              print(f"https://ms-release.obs.cn-north-4.myhuaweicloud.com/{ver}/MindSporeLite/lite/release/linux/x86_64/mindspore-lite-{ver}-linux-x64.tar.gz")
+          PY
+          )
+          echo "Resolved MindSpore Lite URL: ${MSL_URL}"
+
+          curl -fL --retry 3 "${MSL_URL}" -o "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz"
+          ls -lh "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz"
           tar -xzf "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz" -C work
 
       - name: Convert ONNX to FP16 .ms
-        env:
-          MSL_VER: ${{ inputs.msl_version || '2.9.0' }}
         run: |
           set -euo pipefail
-          MSL_DIR="$(pwd)/work/mindspore-lite-${MSL_VER}-linux-x64"
-          export LD_LIBRARY_PATH="${MSL_DIR}/tools/converter/lib:${LD_LIBRARY_PATH:-}"
-          CONVERTER="${MSL_DIR}/tools/converter/converter/converter_lite"
+          CONVERTER="$(find "$(pwd)/work" -type f -name converter_lite | head -n 1)"
+          if [ -z "$CONVERTER" ]; then
+            echo "converter_lite not found under work/"
+            find work -maxdepth 4
+            exit 1
+          fi
+          CONVERTER_ROOT="$(dirname "$(dirname "$CONVERTER")")"
+          export LD_LIBRARY_PATH="${CONVERTER_ROOT}/lib:${LD_LIBRARY_PATH:-}"
+          echo "Using converter: ${CONVERTER}"
+          echo "LD_LIBRARY_PATH: ${LD_LIBRARY_PATH}"
+
+          MODEL_IN="$(pwd)/work/manga-panel-rfdetr-med-576.onnx"
+          MODEL_OUT="$(pwd)/out/MangaPanelRFDETR"
 
           if ! "$CONVERTER" \
             --fmk=ONNX \
-            --modelFile="$(pwd)/work/manga-panel-rfdetr-med-576.onnx" \
-            --outputFile="$(pwd)/out/MangaPanelRFDETR" \
+            --modelFile="$MODEL_IN" \
+            --outputFile="$MODEL_OUT" \
             --fp16=on \
             --optimize=general; then
             echo "Retrying with explicit inputShape..."
-            "$CONVERTER" \
+            if ! "$CONVERTER" \
               --fmk=ONNX \
-              --modelFile="$(pwd)/work/manga-panel-rfdetr-med-576.onnx" \
-              --outputFile="$(pwd)/out/MangaPanelRFDETR" \
+              --modelFile="$MODEL_IN" \
+              --outputFile="$MODEL_OUT" \
               --inputShape="input:1,3,576,576" \
               --fp16=on \
-              --optimize=general
+              --optimize=general; then
+              echo "Retrying without --optimize flag..."
+              "$CONVERTER" \
+                --fmk=ONNX \
+                --modelFile="$MODEL_IN" \
+                --outputFile="$MODEL_OUT" \
+                --inputShape="input:1,3,576,576" \
+                --fp16=on
+            fi
           fi
 
           ls -lh out/MangaPanelRFDETR.ms
