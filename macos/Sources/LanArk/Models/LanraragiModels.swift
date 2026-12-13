@@ -493,7 +493,6 @@ struct AddStampPayload: Codable, Sendable {
 enum LibrarySortMode: Int, CaseIterable, Codable, Identifiable, Sendable {
     case dateAdded = 0
     case title = 1
-    case pages = 2
     case artist = 3
     case group = 4
     case event = 5
@@ -507,7 +506,6 @@ enum LibrarySortMode: Int, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .dateAdded: return "添加时间"
         case .title: return "标题"
-        case .pages: return "页数"
         case .artist: return "艺术家"
         case .group: return "团体"
         case .event: return "活动"
@@ -521,7 +519,6 @@ enum LibrarySortMode: Int, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .dateAdded: return "date_added"
         case .title: return "title"
-        case .pages: return "pages"
         case .artist: return "artist"
         case .group: return "group"
         case .event: return "event"
