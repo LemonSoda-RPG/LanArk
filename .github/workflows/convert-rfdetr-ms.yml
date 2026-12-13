@@ -1,0 +1,64 @@
+name: Convert RF-DETR to MindSpore Lite (.ms)
+
+on:
+  workflow_dispatch:
+    inputs:
+      msl_version:
+        description: "MindSpore Lite version"
+        required: false
+        default: "2.9.0"
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download RF-DETR ONNX and MindSpore Lite converter
+        env:
+          MSL_VER: ${{ inputs.msl_version || '2.9.0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p work out
+          curl -fL --retry 3 \
+            "https://huggingface.co/forkger/manga-panel-rfdetr/resolve/main/manga-panel-rfdetr-med-576.onnx" \
+            -o work/manga-panel-rfdetr-med-576.onnx
+          ls -lh work/manga-panel-rfdetr-med-576.onnx
+
+          curl -fL --retry 3 \
+            "https://ms-release.obs.cn-north-4.myhuaweicloud.com/${MSL_VER}/MindSpore/lite/release/linux/x86_64/mindspore-lite-${MSL_VER}-linux-x64.tar.gz" \
+            -o "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz"
+          tar -xzf "work/mindspore-lite-${MSL_VER}-linux-x64.tar.gz" -C work
+
+      - name: Convert ONNX to FP16 .ms
+        env:
+          MSL_VER: ${{ inputs.msl_version || '2.9.0' }}
+        run: |
+          set -euo pipefail
+          MSL_DIR="$(pwd)/work/mindspore-lite-${MSL_VER}-linux-x64"
+          export LD_LIBRARY_PATH="${MSL_DIR}/tools/converter/lib:${LD_LIBRARY_PATH:-}"
+          CONVERTER="${MSL_DIR}/tools/converter/converter/converter_lite"
+
+          if ! "$CONVERTER" \
+            --fmk=ONNX \
+            --modelFile="$(pwd)/work/manga-panel-rfdetr-med-576.onnx" \
+            --outputFile="$(pwd)/out/MangaPanelRFDETR" \
+            --fp16=on \
+            --optimize=general; then
+            echo "Retrying with explicit inputShape..."
+            "$CONVERTER" \
+              --fmk=ONNX \
+              --modelFile="$(pwd)/work/manga-panel-rfdetr-med-576.onnx" \
+              --outputFile="$(pwd)/out/MangaPanelRFDETR" \
+              --inputShape="input:1,3,576,576" \
+              --fp16=on \
+              --optimize=general
+          fi
+
+          ls -lh out/MangaPanelRFDETR.ms
+          sha256sum out/MangaPanelRFDETR.ms
+
+      - name: Upload MangaPanelRFDETR.ms artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MangaPanelRFDETR-ms
+          path: out/MangaPanelRFDETR.ms
+          retention-days: 14
