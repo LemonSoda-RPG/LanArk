@@ -64,6 +64,7 @@ export struct SettingsPage {
   @State private doublePageOffset: number = 0;
   @State private preloadPageCount: number = 3;
   @State private interpolationIndex: number = 3;
+  @State private panelExpandPercent: number = 0;
   @State private hideCompleted: boolean = false;
   @State private gridLayout: boolean = true;
   @State private gridColumns: number = 0;
@@ -842,7 +843,7 @@ export struct SettingsPage {
           .fontColor($r('app.color.text_primary'))
           .width('100%')
         SegmentedSelector({
-          options: [localized('单页'), localized('双页'), localized('瀑布')],
+          options: [localized('单页'), localized('双页'), localized('瀑布'), localized('分镜')],
           selectedIndex: this.readerModeIndex,
           onSelect: (index: number): void => {
             this.readerModeIndex = index;
@@ -970,6 +971,42 @@ export struct SettingsPage {
           selectedIndex: Math.min(Math.max(this.interpolationIndex, 0), 3),
           onSelect: (index: number): void => {
             this.interpolationIndex = Math.min(Math.max(index, 0), 3);
+            this.saveReaderSettings();
+          }
+        })
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+
+      Divider().color($r('app.color.divider'))
+
+      Column({ space: 8 }) {
+        Text(localized('分镜框选范围', 'Panel box expansion'))
+          .copyOption(CopyOptions.LocalDevice)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+        Text(localized('保持分镜中心不变，按比例扩大长宽范围，减少气泡或边缘被裁切',
+          'Expands detected panel width and height from the center to avoid clipping speech bubbles or edges.'))
+          .copyOption(CopyOptions.LocalDevice)
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor($r('app.color.text_tertiary'))
+          .width('100%')
+        OptionChipsSelector({
+          options: [
+            localized('默认', 'Default'),
+            '+5%',
+            '+10%',
+            '+15%',
+            '+20%',
+            '+30%'
+          ],
+          selectedIndex: this.panelExpandOptionIndex(),
+          onSelect: (index: number): void => {
+            const values: Array<number> = [0, 5, 10, 15, 20, 30];
+            this.panelExpandPercent = values[index] ?? 0;
             this.saveReaderSettings();
           }
         })
@@ -1756,7 +1793,8 @@ export struct SettingsPage {
       this.readerModeIndex,
       this.doublePageOffset,
       this.preloadPageCount,
-      this.interpolationIndex
+      this.interpolationIndex,
+      this.panelExpandPercent
     );
   }
 
@@ -1766,12 +1804,19 @@ export struct SettingsPage {
     this.doublePageOffset = settings.doublePageOffset;
     this.preloadPageCount = settings.preloadPageCount;
     this.interpolationIndex = settings.interpolationIndex;
+    this.panelExpandPercent = settings.panelExpandPercent;
   }
 
   private preloadOptionIndex(): number {
     const values: Array<number> = [0, 1, 2, 3, 5, 8];
     const index: number = values.indexOf(this.preloadPageCount);
     return index >= 0 ? index : 3;
+  }
+
+  private panelExpandOptionIndex(): number {
+    const values: Array<number> = [0, 5, 10, 15, 20, 30];
+    const index: number = values.indexOf(this.panelExpandPercent);
+    return index >= 0 ? index : 0;
   }
 
   private serverRepository(): ServerConfigRepository {

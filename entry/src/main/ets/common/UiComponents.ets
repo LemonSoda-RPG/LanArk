@@ -263,6 +263,7 @@ export struct SegmentedSelector {
 export struct OptionChipsSelector {
   options: Array<string> = [];
   @Prop selectedIndex: number = 0;
+  darkSurface: boolean = false;
   onSelect: (index: number) => void = (index: number): void => {};
 
   build() {
@@ -272,8 +273,7 @@ export struct OptionChipsSelector {
           Text(label)
             .fontSize(13)
             .fontWeight(this.selectedIndex === index ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(this.selectedIndex === index ?
-              Color.White : $r('app.color.text_secondary'))
+            .fontColor(this.chipTextColor(index))
             .maxLines(1)
             .hitTestBehavior(HitTestMode.None)
         }
@@ -281,8 +281,7 @@ export struct OptionChipsSelector {
         .padding({ left: 14, right: 14 })
         .margin({ right: 8, bottom: 8 })
         .borderRadius(17)
-        .backgroundColor(this.selectedIndex === index ?
-          $r('app.color.accent') : $r('app.color.surface_muted'))
+        .backgroundColor(this.chipBackgroundColor(index))
         .animation({ duration: 160, curve: Curve.EaseOut })
         .accessibilityText(label)
         .accessibilityChecked(this.selectedIndex === index)
@@ -294,5 +293,19 @@ export struct OptionChipsSelector {
       }, (label: string, index: number) => `chip-${index}-${label}`)
     }
     .width('100%')
+  }
+
+  private chipTextColor(index: number): ResourceColor {
+    if (this.darkSurface) {
+      return this.selectedIndex === index ? Color.White : '#B8FFFFFF';
+    }
+    return this.selectedIndex === index ? Color.White : $r('app.color.text_secondary');
+  }
+
+  private chipBackgroundColor(index: number): ResourceColor {
+    if (this.darkSurface) {
+      return this.selectedIndex === index ? '#FF4C8DFF' : '#26FFFFFF';
+    }
+    return this.selectedIndex === index ? $r('app.color.accent') : $r('app.color.surface_muted');
   }
 }

@@ -27,11 +27,13 @@ import {
   TankChapter
 } from '../../domain/model/LanraragiModels';
 import { describeUserFacingError, localized } from '../../common/Localization';
-import { SegmentedSelector } from '../../common/UiComponents';
+import { OptionChipsSelector, SegmentedSelector } from '../../common/UiComponents';
 import { BookmarkPickerSheet } from '../category/BookmarkPickerSheet';
 import { ReaderOverviewSheet } from './ReaderOverviewSheet';
+import { GuidedPanelView } from './GuidedPanelView';
 import { ImageDimensions } from '../../data/image/DownsamplePlanner';
 import { DecodedImageResult, ImageDownsampler } from '../../data/image/ImageDownsampler';
+import { MangaPanelCache } from '../../data/image/MangaPanelDetector';
 import { AppLog } from '../../data/log/AppLog';
 
 // Zoom threshold that triggers promoting a display-fit decoded page to full
@@ -840,6 +842,7 @@ export struct ArchiveReaderPage {
   @State private doublePageOffset: number = 0;
   @State private preloadPageCount: number = 3;
   @State private interpolationIndex: number = 3;
+  @State private panelExpandPercent: number = 0;
   // How many of the pages after the current one are ready to display.
   @State private preloadedAheadCount: number = 0;
   @State private preloadedAheadTotal: number = 0;
@@ -851,6 +854,7 @@ export struct ArchiveReaderPage {
   @State private readerViewportHeight: number = 1;
   @State private waterfallScale: number = 1;
   @State private pageZoomScale: number = 1;
+  @State private guidedStartFromLastPanel: boolean = false;
   private waterfallScaleStart: number = 1;
   private horizontalSwipeOffset: number = 0;
   private horizontalSwipeSuppressed: boolean = false;
@@ -888,6 +892,7 @@ export struct ArchiveReaderPage {
       this.extractionTimer = -1;
     }
     this.restoreReaderWindow();
+    MangaPanelCache.clearArchive(this.params.archive.id);
     // Explicit downloads live in OfflineArchiveCache and cover cache is untouched.
     this.clearReaderPageCache();
   }
@@ -934,7 +939,44 @@ export struct ArchiveReaderPage {
           }
           .padding(28)
         } else if (this.pages.length > 0) {
-          if (this.readerModeIndex === 2) {
+          if (this.readerModeIndex === 3) {
+            GuidedPanelView({
+              pageNumber: this.pages[this.currentPageIndex].pageNumber,
+              pagePath: this.pages[this.currentPageIndex].path,
+              archiveId: this.params.archive.id,
+              serverUrl: this.serverUrl,
+              apiKey: this.apiKey,
+              readDirectionIndex: this.readDirectionIndex,
+              interpolationIndex: this.interpolationIndex,
+              panelExpandPercent: this.panelExpandPercent,
+              startFromLastPanel: this.guidedStartFromLastPanel,
+              controlsVisible: this.controlsVisible,
+              resolvePagePath: this.tankChapters.length > 0 ?
+                (pageNumber: number): Promise<string> => this.resolveTankPagePath(pageNumber) :
+                undefined,
+              resolveUpcomingPages: (fromPageNumber: number): Array<ReaderPage> =>
+                this.upcomingGuidedPages(fromPageNumber),
+              onRequestPageTurn: (delta: number, landOnLastPanel: boolean): void => {
+                const nextIndex: number = this.currentPageIndex + delta;
+                if (nextIndex >= 0 && nextIndex < this.pages.length) {
+                  this.guidedStartFromLastPanel = landOnLastPanel;
+                  this.goToPage(nextIndex, false);
+                }
+              },
+              onToggleControls: (): void => {
+                this.controlsVisible = !this.controlsVisible;
+              },
+              onToggleDirection: (): void => {
+                this.applyCurrentReaderDirection(this.readDirectionIndex === 1 ? 0 : 1);
+              },
+              onPageStateChanged: (pageNumber: number, stateCode: number): void => {
+                const loadState: ReaderPageLoadState = stateCode === 1 ?
+                  ReaderPageLoadState.Loaded :
+                  (stateCode === 2 ? ReaderPageLoadState.Failed : ReaderPageLoadState.Loading);
+                this.handlePageLoadState(pageNumber, loadState);
+              }
+            })
+          } else if (this.readerModeIndex === 2) {
             List({
               space: 0,
               scroller: this.verticalScroller,
@@ -1467,7 +1509,7 @@ export struct ArchiveReaderPage {
                   .width('100%')
 
                 SegmentedSelector({
-                  options: [localized('单页'), localized('双页'), localized('瀑布')],
+                  options: [localized('单页'), localized('双页'), localized('瀑布'), localized('分镜')],
                   selectedIndex: this.readerModeIndex,
                   darkSurface: true,
                   onSelect: (index: number): void => {
@@ -1494,6 +1536,34 @@ export struct ArchiveReaderPage {
                 })
               }
               .width('100%')
+
+              if (this.readerModeIndex === 3) {
+                Column({ space: 10 }) {
+                  Text(localized('分镜框选范围', 'Panel box expansion'))
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#B8FFFFFF')
+                    .width('100%')
+
+                  OptionChipsSelector({
+                    options: [
+                      localized('默认', 'Default'),
+                      '+5%',
+                      '+10%',
+                      '+15%',
+                      '+20%',
+                      '+30%'
+                    ],
+                    selectedIndex: this.panelExpandOptionIndex(),
+                    darkSurface: true,
+                    onSelect: (index: number): void => {
+                      const values: Array<number> = [0, 5, 10, 15, 20, 30];
+                      this.panelExpandPercent = values[index] ?? 0;
+                    }
+                  })
+                }
+                .width('100%')
+              }
 
               Text(localized('仅对当前文档生效，不会修改设置页中的全局默认值'))
                 .fontSize(12)
@@ -1775,7 +1845,8 @@ export struct ArchiveReaderPage {
     if (this.readerModeIndex === 2) {
       return localized('瀑布');
     }
-    const mode: string = this.readerModeIndex === 1 ? localized('双页') : localized('单页');
+    const mode: string = this.readerModeIndex === 3 ? localized('分镜') :
+      (this.readerModeIndex === 1 ? localized('双页') : localized('单页'));
     const dir: string = this.readDirectionIndex === 1 ? '←' : '→';
     return `${mode} ${dir}`;
   }
@@ -2142,6 +2213,7 @@ export struct ArchiveReaderPage {
         this.controlsVisible = false;
         this.preloadPageCount = settings.preloadPageCount;
         this.interpolationIndex = settings.interpolationIndex;
+        this.panelExpandPercent = settings.panelExpandPercent;
       } catch (settingsError) {
         // Reader defaults remain available if local preferences cannot be read.
       }
@@ -2290,6 +2362,33 @@ export struct ArchiveReaderPage {
    * it or the count can never fill up. With preloading off the window is empty,
    * which is also all the cache holds.
    */
+  private upcomingGuidedPages(fromPageNumber: number): Array<ReaderPage> {
+    const count: number = Math.max(this.preloadPageCount, 0);
+    if (count === 0 || this.pages.length === 0) {
+      return [];
+    }
+    let startIdx: number = this.currentPageIndex + 1;
+    if (this.currentPageIndex < 0 || this.currentPageIndex >= this.pages.length ||
+      this.pages[this.currentPageIndex].pageNumber !== fromPageNumber) {
+      startIdx = -1;
+      for (let i: number = 0; i < this.pages.length; i += 1) {
+        if (this.pages[i].pageNumber === fromPageNumber) {
+          startIdx = i + 1;
+          break;
+        }
+      }
+      if (startIdx < 0) {
+        return [];
+      }
+    }
+    const upcoming: Array<ReaderPage> = [];
+    const endIdx: number = Math.min(startIdx + count, this.pages.length);
+    for (let i: number = startIdx; i < endIdx; i += 1) {
+      upcoming.push(this.pages[i]);
+    }
+    return upcoming;
+  }
+
   private preloadWindowEndPageNumber(): number {
     const start: number = this.pageNumberAt(this.currentPageIndex);
     if (start === 0) {
@@ -2450,6 +2549,9 @@ export struct ArchiveReaderPage {
   }
 
   private moveReaderToIndex(targetIndex: number, animated: boolean = false): void {
+    if (this.readerModeIndex === 3) {
+      return;
+    }
     if (this.readerModeIndex === 2) {
       this.verticalScroller.scrollToIndex(targetIndex, animated, ScrollAlign.START);
     } else if (this.readerModeIndex === 1) {
@@ -2530,7 +2632,7 @@ export struct ArchiveReaderPage {
   }
 
   private applyCurrentReaderMode(modeIndex: number): void {
-    const normalizedMode: number = Math.min(Math.max(modeIndex, 0), 2);
+    const normalizedMode: number = Math.min(Math.max(modeIndex, 0), 3);
     if (normalizedMode === this.readerModeIndex) {
       return;
     }
@@ -2538,6 +2640,7 @@ export struct ArchiveReaderPage {
     this.readerModeIndex = normalizedMode;
     this.pageZoomScale = 1;
     this.waterfallScale = 1;
+    this.guidedStartFromLastPanel = false;
     if (normalizedMode === 1) {
       this.rebuildSpreads();
       this.currentPageIndex = this.spreadEndIndexForPage(currentPage);
@@ -2575,11 +2678,18 @@ export struct ArchiveReaderPage {
         this.readerModeIndex,
         this.doublePageOffset,
         this.preloadPageCount,
-        this.interpolationIndex
+        this.interpolationIndex,
+        this.panelExpandPercent
       ));
     } catch (error) {
       // A temporary preference failure must not interrupt reading.
     }
+  }
+
+  private panelExpandOptionIndex(): number {
+    const values: Array<number> = [0, 5, 10, 15, 20, 30];
+    const idx: number = values.indexOf(this.panelExpandPercent);
+    return idx >= 0 ? idx : 0;
   }
 
   private readerProgressLabel(): string {
