@@ -1,6 +1,25 @@
-# LanArk for HarmonyOS
+# LanArk
 
-LanArk 是一个面向 HarmonyOS NEXT 的原生 ArkTS/ArkUI LANraragi 阅读器。它支持手机和平板，提供档案库、封面缓存、搜索、标签、阅读进度同步以及单页/双页/瀑布阅读模式。
+[English](README_EN.md) · [GitHub Releases](https://github.com/LemonSoda-RPG/LanArk/releases)
+
+LanArk 是 LANraragi 的原生漫画阅读客户端，支持 macOS 和 HarmonyOS NEXT。首次使用前，请准备好设备能访问的 LANraragi 服务器地址和所需的 API Key。
+
+| 设备 | 安装与配置 | 阅读指南 |
+| --- | --- | --- |
+| Mac（macOS 14 及以上） | [安装指南](macos/README.md) · [连接服务器](macos/README.md#五首次使用配置) | [分镜阅读](macos/README.md#分镜阅读) · [快捷键和手势](macos/README.md#六常用快捷键与手势速查) |
+| 鸿蒙手机、平板 | [真机安装](#真机运行和安装) · [连接服务器](#连接-lanraragi) | [阅读与下载](#鸿蒙阅读与下载) |
+
+## 鸿蒙阅读与下载
+
+1. **找书**。在档案库按标题或标签搜索，或打开「随机发现」。继续上次阅读时，打开阅读历史，筛选在读档案。
+2. **切换模式**。打开档案，轻点画面中央呼出菜单，选择「单页」「双页」「瀑布」或「分镜」。也可以在设置中选择阅读模式。
+3. **逐格阅读**。选择「分镜」后等待识别。轻点画面两侧或左右滑动切换分镜。从右到左阅读时，点左侧前进。从左到右阅读时，点右侧前进。
+4. **查看整页**。轻点中央显示控制栏，点「整页」查看页面布局，再点「分镜」返回。阅读顺序不对时，切换控制栏上的阅读方向。气泡被裁切时，调大「分镜框选范围」。
+5. **离线阅读**。联网时下载档案，在「下载管理」确认所有页面下载完成。断网后从「已下载」打开档案。预加载只缓存部分页面，出门前请检查下载进度。
+
+## HarmonyOS NEXT 工程说明
+
+以下构建、签名和数据存储说明适用于仓库根目录的鸿蒙工程。Mac 客户端使用独立的 [Swift 工程](macos/Package.swift)。
 
 ## 当前版本信息
 
@@ -23,7 +42,7 @@ LanArk 是一个面向 HarmonyOS NEXT 的原生 ArkTS/ArkUI LANraragi 阅读器�
 - 单行本（Tankoubon）阅读：按服务端顺序拼接子档案页面，进度按全局页同步
 - 阅读进度同步，返回档案库后立即刷新当前文档进度
 - 观看历史页，按最近阅读时间排序，可切换只看在读档案
-- 单页阅读、双页阅读、瀑布阅读
+- 单页、双页、瀑布和 AI 分镜阅读
 - 单页和双页模式的左右滑动翻页、点击翻页，瀑布模式滚动阅读，阅读方向可设置
 - 单页和瀑布模式的双指缩放、拖动和页面宽度调整
 - 阅读页预加载和本地图片缓存
@@ -47,14 +66,14 @@ LanArk 是一个面向 HarmonyOS NEXT 的原生 ArkTS/ArkUI LANraragi 阅读器�
 
 项目的 `compileSdkVersion`/`targetSdkVersion` 使用 `6.1.1(24)`。如果本机只有其他版本 SDK，请在 DevEco Studio 的 SDK 管理器中安装对应 API；不要直接把 `build-profile.json5` 改成不匹配的版本。
 
-### 不需要单独安装的依赖
+### 运行与测试依赖
 
-项目没有运行时 npm、第三方 UI 框架或图片库依赖。ArkUI、网络、文件、图片、Asset Store 等能力都来自 HarmonyOS 系统 Kits。`oh-package.json5` 中的两个开发依赖只用于测试：
+分镜识别使用 [entry 模块](entry/oh-package.json5) 声明的 `@ohos/onnxruntime`。同步 ohpm 依赖后，构建时会打包仓库中的 `entry/src/main/resources/rawfile/MangaPanelRFDETR.onnx`，用户无需另行安装模型。根目录的两个开发依赖仅用于测试。
 
 - `@ohos/hypium@1.0.25`：HarmonyOS 测试框架。
 - `@ohos/hamock@1.0.0`：测试 Mock 工具。
 
-正常运行应用不需要安装这两个测试包以外的第三方运行时库。`oh-package-lock.json5` 用于锁定 ohpm 依赖版本，请与 `oh-package.json5` 一起保留。
+`oh-package-lock.json5` 用于锁定 ohpm 依赖版本，请与 `oh-package.json5` 一起保留。
 
 ### 使用到的系统 Kits
 
@@ -73,7 +92,14 @@ LanArk 是一个面向 HarmonyOS NEXT 的原生 ArkTS/ArkUI LANraragi 阅读器�
 
 ## 获取源码
 
-解压源码后，使用 DevEco Studio 打开包含以下文件的项目根目录：
+可用 GitHub CLI 获取源码，或下载并解压源码包。
+
+```bash
+gh repo clone LemonSoda-RPG/LanArk
+cd LanArk
+```
+
+使用 DevEco Studio 打开包含以下文件的项目根目录：
 
 ```text
 AppScope/

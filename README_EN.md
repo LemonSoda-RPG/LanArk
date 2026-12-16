@@ -1,6 +1,30 @@
 # LanArk
 
-LanArk is a native HarmonyOS NEXT LANraragi reader written in ArkTS and ArkUI. It connects to a LANraragi server on the local network and provides a cached archive library, cover browsing, tags, reading progress synchronization, and a responsive reader for phones and tablets.
+[中文](README.md) · [Releases](https://github.com/LemonSoda-RPG/LanArk/releases)
+
+LanArk is a native LANraragi reader for macOS and HarmonyOS NEXT. Have your server URL and API key ready. On a phone or tablet, use the server’s LAN address instead of `localhost`.
+
+## macOS
+
+On macOS 14 or later, open the macOS disk image from Releases and drag LanArk to Applications. To build from source with Swift 5.10 or later, run these commands from the repository root.
+
+```bash
+cd macos
+bash build_app.sh
+open dist/LanArk.app
+```
+
+In Settings, enter the server URL and API key, then verify and save. Open an archive and move the pointer to the top of the window to choose a reading mode. In panel mode, use the toolbar to reverse reading order or preview the full page. The reader falls back to local image processing when Core ML is unavailable. See the [Mac user guide](macos/README_EN.md) for shortcuts and optional model installation.
+
+## HarmonyOS NEXT
+
+Open the repository root in DevEco Studio. The remaining sections cover the phone and tablet client.
+
+### Guided reading and offline access
+
+Tap the center of a page and choose panel mode. Tap the left edge to advance in right-to-left mode, or the right edge in left-to-right mode. Swipe horizontally to change panels. Tap the center for controls to preview the full page or reverse direction. Increase panel box expansion if speech bubbles are clipped.
+
+Before going offline, download the archive and check that every page has finished in the download manager. Open it from the downloaded archives list.
 
 ## Features
 
@@ -12,7 +36,7 @@ LanArk is a native HarmonyOS NEXT LANraragi reader written in ArkTS and ArkUI. I
 - Tankoubon reading: the pages of the grouped archives are concatenated in server order, and progress is tracked as one global page number
 - Reading progress synchronization with immediate local updates
 - Reading-history page ordered by most recent read time, with an in-progress-only filter
-- Single-page, two-page, and continuous reading modes
+- Single-page, two-page, continuous, and guided panel reading modes
 - Left-to-right and right-to-left reading directions
 - Swipe or tap to turn pages in single-page and two-page modes, page slider, pinch zoom, and panning
 - Configurable page preloading
@@ -46,7 +70,7 @@ The project uses the Stage model, ArkTS, ArkUI, and the following system kits:
 - Network Kit
 - Performance Analysis Kit
 
-No third-party runtime UI framework is required. The test targets use `@ohos/hypium` and `@ohos/hamock`; these are development-only dependencies.
+OHPM installs `@ohos/onnxruntime` for panel detection. The app bundles `MangaPanelRFDETR.onnx` from the rawfile resources. The test targets use `@ohos/hypium` and `@ohos/hamock`; these are development-only dependencies.
 
 ## Project layout
 
