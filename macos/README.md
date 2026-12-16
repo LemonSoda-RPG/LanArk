@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../AppScope/resources/base/media/foreground.png" alt="LanArk" width="128" height="128">
+</p>
+
 # LanArk for macOS 使用与安装指南
 
 [English](README_EN.md) · [返回项目首页](../README.md) · [发布版本](https://github.com/LemonSoda-RPG/LanArk/releases)

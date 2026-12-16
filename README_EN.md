@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="AppScope/resources/base/media/foreground.png" alt="LanArk" width="128" height="128">
+</p>
+
 # LanArk
 
 [中文](README.md) · [Releases](https://github.com/LemonSoda-RPG/LanArk/releases)
